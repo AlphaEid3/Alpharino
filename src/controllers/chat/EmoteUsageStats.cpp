@@ -12,7 +12,9 @@
 #include "messages/MessageElement.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "singletons/Paths.hpp"
+#include "util/PostToThread.hpp"
 
+#include <QCoreApplication>
 #include <QFile>
 #include <QHash>
 #include <QJsonArray>
@@ -20,8 +22,11 @@
 #include <QJsonObject>
 #include <QMenu>
 #include <QSaveFile>
+#include <QTimer>
 
 #include <algorithm>
+#include <atomic>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -32,6 +37,9 @@ namespace chatterino {
 namespace {
 
 constexpr int kPersonalLimit = 400;
+constexpr int kChannelLimit = 24;
+constexpr int kChannelEmoteLimit = 200;
+constexpr int kPersonalSaveDelayMs = 20000;
 
 struct Key {
     QString provider;
@@ -52,34 +60,59 @@ struct KeyHash {
 
 QString providerOf(const Emote &emote)
 {
-    const auto page = emote.homePage.string.toLower();
-    if (page.contains(u"betterttv"_s))
+    const auto page = QStringView(emote.homePage.string);
+    if (page.contains(QLatin1String("betterttv"), Qt::CaseInsensitive))
     {
         return QStringLiteral("BTTV");
     }
-    if (page.contains(u"frankerfacez"_s))
+    if (page.contains(QLatin1String("frankerfacez"), Qt::CaseInsensitive))
     {
         return QStringLiteral("FFZ");
     }
-    if (page.contains(u"7tv"_s))
+    if (page.contains(QLatin1String("7tv"), Qt::CaseInsensitive))
     {
         return QStringLiteral("7TV");
     }
     return QStringLiteral("Twitch");
 }
 
+QString channelKey(const QString &channelName)
+{
+    for (const auto ch : channelName)
+    {
+        if (ch.isSpace() || ch.isUpper())
+        {
+            return channelName.trimmed().toLower();
+        }
+    }
+    return channelName;
+}
+
+bool isOwnMessage(const Message &message)
+{
+    auto *app = tryGetApp();
+    if (app == nullptr)
+    {
+        return false;
+    }
+    const auto &userId =
+        app->getAccounts()->twitch.getCurrent()->getUserId();
+    return !userId.isEmpty() && message.userID == userId;
+}
+
 void collect(const MessageElement *element, std::vector<Key> &out)
 {
-    if (element == nullptr)
+    if (element == nullptr ||
+        !element->getFlags().has(MessageElementFlag::Emote))
     {
         return;
     }
 
-    if (const auto *emote = dynamic_cast<const EmoteElement *>(element))
+    const auto kind = element->type();
+    if (kind == EmoteElement::TYPE)
     {
-        if (emote->getFlags().has(MessageElementFlag::EmojiAll) ||
-            !emote->getFlags().has(MessageElementFlag::Emote) ||
-            emote->getEmote() == nullptr ||
+        const auto *emote = static_cast<const EmoteElement *>(element);
+        if (emote->getEmote() == nullptr ||
             emote->getEmote()->name.string.isEmpty())
         {
             return;
@@ -89,9 +122,10 @@ void collect(const MessageElement *element, std::vector<Key> &out)
         return;
     }
 
-    if (const auto *layered =
-            dynamic_cast<const LayeredEmoteElement *>(element))
+    if (kind == LayeredEmoteElement::TYPE)
     {
+        const auto *layered =
+            static_cast<const LayeredEmoteElement *>(element);
         for (const auto &layer : layered->getEmotes())
         {
             if (layer.ptr == nullptr || layer.ptr->name.string.isEmpty())
@@ -114,6 +148,9 @@ QString statsPath()
            QStringLiteral("/emote-usage.json");
 }
 
+class Store;
+Store &store();
+
 class Store
 {
 public:
@@ -124,6 +161,7 @@ public:
             return;
         }
         this->loaded_ = true;
+        this->ensureQuitHook();
 
         QFile file(statsPath());
         if (!file.open(QIODevice::ReadOnly))
@@ -156,7 +194,14 @@ public:
             return;
         }
 
+        const bool trackChannel = channel.getType() == Channel::Type::Twitch;
+        if (!trackChannel && !isOwnMessage(message))
+        {
+            return;
+        }
+
         std::vector<Key> keys;
+        keys.reserve(4);
         for (const auto &element : message.elements)
         {
             collect(element.get(), keys);
@@ -166,35 +211,57 @@ public:
             return;
         }
 
-        bool mine = false;
-        if (auto *app = tryGetApp())
-        {
-            const auto &userId =
-                app->getAccounts()->twitch.getCurrent()->getUserId();
-            mine = !userId.isEmpty() && message.userID == userId;
-        }
+        const bool mine = !trackChannel || isOwnMessage(message);
 
         std::lock_guard lock(this->mutex_);
         this->load();
-        const auto channelName = channel.getName().toLower();
-        auto &channelCounts = this->channels_[channelName];
-        for (const auto &key : keys)
+        if (trackChannel)
         {
-            channelCounts[key] += 1;
-            if (mine)
+            const auto name = channelKey(channel.getName());
+            auto &stats = this->channels_[name];
+            stats.seen = ++this->channelStamp_;
+            for (const auto &key : keys)
+            {
+                const auto it = stats.counts.find(key);
+                if (it != stats.counts.end())
+                {
+                    it->second += 1;
+                }
+                else if (static_cast<int>(stats.counts.size()) <
+                         kChannelEmoteLimit + 40)
+                {
+                    stats.counts.emplace(key, 1);
+                }
+            }
+            if (static_cast<int>(stats.counts.size()) > kChannelEmoteLimit + 40)
+            {
+                this->trimCounts(stats.counts, kChannelEmoteLimit);
+            }
+            this->dropStaleChannels(name);
+        }
+        if (mine)
+        {
+            for (const auto &key : keys)
             {
                 this->personal_[key] += 1;
-                this->personalDirty_ = true;
             }
+            if (static_cast<int>(this->personal_.size()) > kPersonalLimit + 40)
+            {
+                this->trimPersonal();
+            }
+            this->schedulePersonalSave();
         }
-        if (this->personal_.size() > kPersonalLimit)
+    }
+
+    void flushPersonal()
+    {
+        std::lock_guard lock(this->mutex_);
+        this->personalSaveScheduled_ = false;
+        if (!this->personalDirty_)
         {
-            this->trimPersonal();
+            return;
         }
-        if (this->personalDirty_)
-        {
-            this->savePersonal();
-        }
+        this->savePersonal();
     }
 
     std::vector<EmoteUsageRow> personalRows()
@@ -208,12 +275,12 @@ public:
                                            int limit)
     {
         std::lock_guard lock(this->mutex_);
-        const auto it = this->channels_.constFind(channelName.toLower());
+        const auto it = this->channels_.constFind(channelKey(channelName));
         if (it == this->channels_.cend())
         {
             return {};
         }
-        return rowsFrom(*it, limit);
+        return rowsFrom(it->counts, limit);
     }
 
     void resetPersonal()
@@ -228,11 +295,16 @@ public:
     void resetChannel(const QString &channelName)
     {
         std::lock_guard lock(this->mutex_);
-        this->channels_.remove(channelName.toLower());
+        this->channels_.remove(channelKey(channelName));
     }
 
 private:
     using Counts = std::unordered_map<Key, int, KeyHash>;
+
+    struct ChannelStats {
+        Counts counts;
+        quint64 seen = 0;
+    };
 
     static std::vector<EmoteUsageRow> rowsFrom(const Counts &counts, int limit)
     {
@@ -258,14 +330,92 @@ private:
         return rows;
     }
 
-    void trimPersonal()
+    void trimCounts(Counts &counts, int limit)
     {
-        auto rows = rowsFrom(this->personal_, kPersonalLimit);
-        this->personal_.clear();
+        auto rows = rowsFrom(counts, limit);
+        counts.clear();
         for (const auto &row : rows)
         {
-            this->personal_.insert_or_assign(Key{row.provider, row.name},
-                                             row.count);
+            counts.insert_or_assign(Key{row.provider, row.name}, row.count);
+        }
+    }
+
+    void trimPersonal()
+    {
+        this->trimCounts(this->personal_, kPersonalLimit);
+    }
+
+    void dropStaleChannels(const QString &keep)
+    {
+        while (this->channels_.size() > kChannelLimit)
+        {
+            QString oldestKey;
+            quint64 oldest = std::numeric_limits<quint64>::max();
+            for (auto it = this->channels_.cbegin();
+                 it != this->channels_.cend(); ++it)
+            {
+                if (it.key() == keep)
+                {
+                    continue;
+                }
+                if (it->seen < oldest)
+                {
+                    oldest = it->seen;
+                    oldestKey = it.key();
+                }
+            }
+            if (oldestKey.isEmpty())
+            {
+                return;
+            }
+            this->channels_.remove(oldestKey);
+        }
+    }
+
+    void ensureQuitHook()
+    {
+        static std::atomic<bool> armed{false};
+        if (armed.exchange(true))
+        {
+            return;
+        }
+        auto *application = QCoreApplication::instance();
+        if (application == nullptr)
+        {
+            armed = false;
+            return;
+        }
+        QObject::connect(application, &QCoreApplication::aboutToQuit,
+                         application, [] {
+                             store().flushPersonal();
+                         });
+    }
+
+    void schedulePersonalSave()
+    {
+        this->personalDirty_ = true;
+        if (this->personalSaveScheduled_)
+        {
+            return;
+        }
+        this->personalSaveScheduled_ = true;
+        auto arm = [] {
+            auto *application = QCoreApplication::instance();
+            if (application == nullptr)
+            {
+                return;
+            }
+            QTimer::singleShot(kPersonalSaveDelayMs, application, [] {
+                store().flushPersonal();
+            });
+        };
+        if (isGuiThread())
+        {
+            arm();
+        }
+        else
+        {
+            postToThread(arm);
         }
     }
 
@@ -306,8 +456,10 @@ private:
     std::mutex mutex_;
     bool loaded_ = false;
     bool personalDirty_ = false;
+    bool personalSaveScheduled_ = false;
+    quint64 channelStamp_ = 0;
     Counts personal_;
-    QHash<QString, Counts> channels_;
+    QHash<QString, ChannelStats> channels_;
 };
 
 Store &store()

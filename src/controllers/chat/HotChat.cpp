@@ -7,8 +7,8 @@
 #include <QHash>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
-#include <deque>
 #include <mutex>
 
 namespace chatterino {
@@ -16,13 +16,16 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr auto kRecent = std::chrono::seconds(8);
-constexpr auto kBaseline = std::chrono::seconds(60);
-constexpr auto kKeep = kRecent + kBaseline;
+constexpr int kRecentSeconds = 8;
+constexpr int kBaselineSeconds = 60;
+constexpr int kBucketCount = kRecentSeconds + kBaselineSeconds;
 
 struct Series {
-    std::deque<Clock::time_point> times;
+    std::array<int, kBucketCount> buckets{};
+    Clock::time_point origin{};
     Clock::time_point started{};
+    int index = 0;
+    bool used = false;
 };
 
 std::mutex &hotMutex()
@@ -39,25 +42,79 @@ QHash<QString, Series> &series()
 
 QString keyFor(const QString &channelName)
 {
-    return channelName.trimmed().toLower();
-}
-
-void prune(Series &item, Clock::time_point now)
-{
-    const auto cutoff = now - kKeep;
-    while (!item.times.empty() && item.times.front() < cutoff)
+    for (const auto ch : channelName)
     {
-        item.times.pop_front();
+        if (ch.isSpace() || ch.isUpper())
+        {
+            return channelName.trimmed().toLower();
+        }
     }
+    return channelName;
 }
 
-int countBetween(const Series &item, Clock::time_point start,
-                 Clock::time_point end)
+void roll(Series &item, Clock::time_point now)
 {
-    return static_cast<int>(std::count_if(
-        item.times.begin(), item.times.end(), [start, end](const auto &time) {
-            return time >= start && time < end;
-        }));
+    if (!item.used)
+    {
+        item.used = true;
+        item.origin = now;
+        item.started = now;
+        item.index = 0;
+        return;
+    }
+
+    const auto steps =
+        std::chrono::duration_cast<std::chrono::seconds>(now - item.origin)
+            .count();
+    if (steps <= 0)
+    {
+        return;
+    }
+    if (steps >= kBucketCount)
+    {
+        item.buckets.fill(0);
+        item.index = 0;
+        item.origin = now;
+        return;
+    }
+
+    for (auto step = steps; step > 0; --step)
+    {
+        item.index = (item.index + 1) % kBucketCount;
+        item.buckets[static_cast<size_t>(item.index)] = 0;
+    }
+    item.origin += std::chrono::seconds(steps);
+}
+
+int sumLast(const Series &item, int seconds)
+{
+    int total = 0;
+    for (int age = 0; age < seconds; ++age)
+    {
+        auto index = item.index - age;
+        if (index < 0)
+        {
+            index += kBucketCount;
+        }
+        total += item.buckets[static_cast<size_t>(index)];
+    }
+    return total;
+}
+
+void pruneIdle(Clock::time_point now)
+{
+    const auto cutoff = now - std::chrono::minutes(3);
+    for (auto it = series().begin(); it != series().end();)
+    {
+        if (it->used && it->origin < cutoff)
+        {
+            it = series().erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
 }
 
 }  // namespace
@@ -79,16 +136,13 @@ void HotChat::note(const QString &channelName)
     std::lock_guard lock(hotMutex());
     auto &item = series()[key];
     const auto now = Clock::now();
-    if (item.times.empty())
+    roll(item, now);
+    item.buckets[static_cast<size_t>(item.index)] += 1;
+
+    static int notes = 0;
+    if (series().size() > 32 && ++notes % 64 == 0)
     {
-        item.started = now;
-    }
-    prune(item, now);
-    item.times.push_back(now);
-    constexpr int kCap = 2500;
-    while (static_cast<int>(item.times.size()) > kCap)
-    {
-        item.times.pop_front();
+        pruneIdle(now);
     }
 }
 
@@ -105,17 +159,17 @@ bool HotChat::isHot(const QString &channelName, int sensitivity) const
     const double minRate = 12.0 - (t * 10.0);
 
     std::lock_guard lock(hotMutex());
-    const auto it = series().constFind(key);
-    if (it == series().cend())
+    const auto it = series().find(key);
+    if (it == series().end())
     {
         return false;
     }
 
     const auto now = Clock::now();
-    const auto recentStart = now - kRecent;
-    const auto baselineStart = now - kKeep;
-    const auto recentCount = countBetween(*it, recentStart, now + kRecent);
-    const auto baselineCount = countBetween(*it, baselineStart, recentStart);
+    roll(*it, now);
+    const auto recentCount = sumLast(*it, kRecentSeconds);
+    const auto baselineCount =
+        sumLast(*it, kBucketCount) - recentCount;
     const double recentRate = recentCount / 8.0;
     const double baselineRate = baselineCount / 60.0;
     const auto observedFor = now - it->started;

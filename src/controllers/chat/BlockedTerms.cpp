@@ -18,14 +18,20 @@
 #include <QStringList>
 
 #include <mutex>
+#include <vector>
 
 using namespace Qt::Literals::StringLiterals;
 
 namespace chatterino {
 namespace {
 
+struct CachedPhrase {
+    QString original;
+    QString lowered;
+};
+
 struct CacheEntry {
-    QStringList phrases;
+    std::vector<CachedPhrase> phrases;
     QDateTime fetchedAt;
     bool inFlight = false;
 };
@@ -42,28 +48,75 @@ QHash<QString, CacheEntry> &cache()
     return entries;
 }
 
-QStringList localPhrases()
+struct LocalPhrase {
+    QString original;
+    QString lowered;
+};
+
+struct LocalPhraseCache {
+    QString raw;
+    std::vector<LocalPhrase> phrases;
+};
+
+LocalPhraseCache &localPhraseCache()
 {
+    static LocalPhraseCache cache;
+    return cache;
+}
+
+const std::vector<LocalPhrase> &localPhrases()
+{
+    auto &cache = localPhraseCache();
     const auto raw = getSettings()->localBlockedTerms.getValue();
-    QStringList phrases;
-    for (const auto &part :
-         raw.split(QRegularExpression(u"[,\\n]"_s), Qt::SkipEmptyParts))
+    if (cache.raw == raw)
+    {
+        return cache.phrases;
+    }
+
+    cache.raw = raw;
+    cache.phrases.clear();
+    static const QRegularExpression separator(u"[,\\n]"_s);
+    for (const auto &part : raw.split(separator, Qt::SkipEmptyParts))
     {
         const auto phrase = part.trimmed();
-        if (!phrase.isEmpty())
+        if (phrase.isEmpty())
         {
-            phrases.push_back(phrase);
+            continue;
+        }
+        cache.phrases.push_back({phrase, phrase.toLower()});
+    }
+    return cache.phrases;
+}
+
+QString matchLowered(const QString &haystack,
+                     const std::vector<LocalPhrase> &phrases)
+{
+    if (phrases.empty() || haystack.isEmpty())
+    {
+        return {};
+    }
+    const auto lower = haystack.toLower();
+    for (const auto &phrase : phrases)
+    {
+        if (lower.contains(phrase.lowered))
+        {
+            return phrase.original;
         }
     }
-    return phrases;
+    return {};
 }
 
 QString matchIn(const QString &haystack, const QStringList &phrases)
 {
+    if (phrases.isEmpty() || haystack.isEmpty())
+    {
+        return {};
+    }
     const auto lower = haystack.toLower();
     for (const auto &phrase : phrases)
     {
-        if (lower.contains(phrase.toLower()))
+        const auto lowered = phrase.toLower();
+        if (lower.contains(lowered))
         {
             return phrase;
         }
@@ -117,11 +170,12 @@ void prepareChannelBlockedTerms(TwitchChannel *channel)
         channelId, token,
         [channelId](QVector<GqlBlockedTerm> terms) {
             const auto now = QDateTime::currentDateTimeUtc();
-            QStringList phrases;
-            phrases.reserve(terms.size());
+            std::vector<CachedPhrase> phrases;
+            phrases.reserve(static_cast<size_t>(terms.size()));
             for (const auto &term : terms)
             {
-                if (term.phrase.trimmed().isEmpty())
+                const auto phrase = term.phrase.trimmed();
+                if (phrase.isEmpty())
                 {
                     continue;
                 }
@@ -139,7 +193,7 @@ void prepareChannelBlockedTerms(TwitchChannel *channel)
                         continue;
                     }
                 }
-                phrases.push_back(term.phrase.trimmed());
+                phrases.push_back({phrase, phrase.toLower()});
             }
 
             std::lock_guard lock(cacheMutex());
@@ -161,7 +215,7 @@ void prepareChannelBlockedTerms(TwitchChannel *channel)
 
 QString matchingBlockedTerm(const QString &message, const Channel *channel)
 {
-    if (auto local = matchIn(message, localPhrases()); !local.isEmpty())
+    if (auto local = matchLowered(message, localPhrases()); !local.isEmpty())
     {
         return local;
     }
@@ -178,12 +232,17 @@ QString matchingBlockedTerm(const QString &message, const Channel *channel)
         return {};
     }
 
-    QStringList phrases;
+    std::vector<LocalPhrase> phrases;
     {
         std::lock_guard lock(cacheMutex());
-        phrases = cache().value(channelId).phrases;
+        const auto &cached = cache().value(channelId).phrases;
+        phrases.reserve(cached.size());
+        for (const auto &phrase : cached)
+        {
+            phrases.push_back({phrase.original, phrase.lowered});
+        }
     }
-    return matchIn(message, phrases);
+    return matchLowered(message, phrases);
 }
 
 }  // namespace chatterino

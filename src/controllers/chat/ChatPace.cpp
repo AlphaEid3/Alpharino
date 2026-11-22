@@ -38,7 +38,14 @@ QHash<QString, Series> &series()
 
 QString keyFor(const QString &channelName)
 {
-    return channelName.trimmed().toLower();
+    for (const auto ch : channelName)
+    {
+        if (ch.isSpace() || ch.isUpper())
+        {
+            return channelName.trimmed().toLower();
+        }
+    }
+    return channelName;
 }
 
 void prune(Series &item, Clock::time_point now)
@@ -84,6 +91,23 @@ void ChatPace::note(const QString &channelName)
     while (item.times.size() > 400)
     {
         item.times.pop_front();
+    }
+
+    static int notes = 0;
+    if (series().size() > 32 && ++notes % 64 == 0)
+    {
+        const auto stale = now - std::chrono::minutes(2);
+        for (auto it = series().begin(); it != series().end();)
+        {
+            if (it->times.empty() || it->times.back() < stale)
+            {
+                it = series().erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
     }
 }
 
