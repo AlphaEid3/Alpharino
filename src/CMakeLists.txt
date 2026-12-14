@@ -386,6 +386,8 @@ set(SOURCE_FILES
 
         debug/Benchmark.cpp
         debug/Benchmark.hpp
+        debug/GuiStallMonitor.cpp
+        debug/GuiStallMonitor.hpp
 
         messages/AsciiArt.cpp
         messages/AsciiArt.hpp
@@ -1835,7 +1837,9 @@ if (WIN32)
     target_link_libraries(${LIBRARY_PROJECT}
         PUBLIC
         WinToast
-        crypt32)
+        crypt32
+        dbghelp
+        psapi)
 endif ()
 
 target_link_libraries(${LIBRARY_PROJECT}

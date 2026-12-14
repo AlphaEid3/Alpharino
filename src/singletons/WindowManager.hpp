@@ -130,6 +130,10 @@ public:
     void toggleAllOverlayInertia();
 
     std::set<QString> getVisibleChannelNames() const;
+
+    /// True when a split has this channel and that split is not on the
+    /// selected tab. Channels that are not open in any split are false.
+    bool isChannelOpenButHidden(const QString &channelName) const;
     bool shouldSuppressTabGroupAlerts(const Channel *channel) const;
     std::span<Window *const> windows() const;
 

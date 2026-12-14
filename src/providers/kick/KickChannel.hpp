@@ -192,6 +192,7 @@ private:
     std::shared_ptr<ChannelAvatarSource> channelAvatar_;
 
     Atomic<std::shared_ptr<const EmoteMap>> seventvEmotes_;
+    std::uint64_t seventvEmoteEpoch_{0};
 
     QString seventvUserID_;
     QString seventvEmoteSetID_;

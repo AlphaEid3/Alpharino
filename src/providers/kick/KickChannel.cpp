@@ -31,6 +31,7 @@
 #include "util/PostToThread.hpp"
 
 #include <algorithm>
+#include <atomic>
 
 using namespace Qt::Literals::StringLiterals;
 using namespace std::chrono_literals;
@@ -127,28 +128,41 @@ std::pair<std::shared_ptr<MessageThread>, MessagePtr>
 
 void KickChannel::reloadSeventvEmotes(bool manualRefresh)
 {
+    const auto epoch = ++this->seventvEmoteEpoch_;
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
     bool cacheHit = readProviderEmotesCache(
         u"kick." % QString::number(this->userID()), "seventv",
-        [this](const auto &jsonDoc) {
+        [weak = this->weakFromThis(), epoch,
+         networkApplied](const auto &jsonDoc) {
             const auto json = jsonDoc.object();
             const auto emoteSet = json["emote_set"].toObject();
             const auto parsedEmotes = emoteSet["emotes"].toArray();
             auto emoteMap = seventv::detail::parseEmotes(
                 parsedEmotes, SeventvEmoteSetKind::Channel);
-            this->seventvEmotes_.set(
-                std::make_shared<const EmoteMap>(emoteMap));
+            auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
+            runInGuiThread([weak, epoch, networkApplied,
+                            map = std::move(map)]() mutable {
+                auto self = weak.lock();
+                if (!self || epoch != self->seventvEmoteEpoch_ ||
+                    networkApplied->load())
+                {
+                    return;
+                }
+                self->seventvEmotes_.set(std::move(map));
+            });
         });
 
     SeventvEmotes::loadKickChannelEmotes(
         this->weakFromThis(), this->userID(),
-        [weak = this->weakFromThis()](EmoteMap &&emotes,
-                                      const SeventvEmotes::ChannelInfo &info) {
+        [weak = this->weakFromThis(), epoch,
+         networkApplied](EmoteMap &&emotes,
+                         const SeventvEmotes::ChannelInfo &info) {
             auto self = weak.lock();
-            if (!self)
+            if (!self || epoch != self->seventvEmoteEpoch_)
             {
                 return;
             }
-
+            networkApplied->store(true);
             self->seventvEmotes_.set(
                 std::make_shared<const EmoteMap>(std::move(emotes)));
             self->seventvKickConnectionIndex_ = info.twitchConnectionIndex;

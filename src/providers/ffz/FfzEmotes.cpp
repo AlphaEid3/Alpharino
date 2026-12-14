@@ -14,7 +14,11 @@
 #include "providers/ffz/FfzUtil.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "singletons/Settings.hpp"
+#include "util/ComputeOnWorker.hpp"
 #include "util/Helpers.hpp"
+
+#include <atomic>
+#include <QJsonDocument>
 
 #include <limits>
 
@@ -28,6 +32,13 @@ const QString CHANNEL_HAS_NO_EMOTES(
     "This channel has no FrankerFaceZ channel emotes.");
 
 constexpr QSize BASE_BADGE_SIZE(18, 18);
+
+struct ParsedFfzChannel {
+    EmoteMap emotes;
+    std::optional<EmotePtr> modBadge;
+    std::optional<EmotePtr> vipBadge;
+    FfzChannelBadgeMap badges;
+};
 
 Url getEmoteLink(const QJsonObject &urls, const QString &emoteScale)
 {
@@ -295,20 +306,43 @@ void FfzEmotes::loadEmotes()
         return;
     }
 
-    readProviderEmotesCache("global", "frankerfacez", [this](auto jsonDoc) {
-        auto parsedSet = parseGlobalEmotes(jsonDoc.object());
-        this->setEmotes(std::make_shared<EmoteMap>(std::move(parsedSet)));
-    });
+    const auto epoch = ++this->loadEpoch_;
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
+    readProviderEmotesCache(
+        "global", "frankerfacez",
+        [this, epoch, networkApplied](auto jsonDoc) {
+            auto parsedSet = parseGlobalEmotes(jsonDoc.object());
+            auto map = std::make_shared<const EmoteMap>(std::move(parsedSet));
+            runInGuiThread([this, epoch, networkApplied, map] {
+                if (epoch != this->loadEpoch_ || networkApplied->load())
+                {
+                    return;
+                }
+                this->setEmotes(std::shared_ptr<const EmoteMap>(map));
+            });
+        });
 
     QString url("https://api.frankerfacez.com/v1/set/global");
 
     NetworkRequest(url)
         .timeout(30000)
-        .onSuccess([this](auto result) {
-            writeProviderEmotesCache("global", "frankerfacez",
-                                     result.getData());
-            auto parsedSet = parseGlobalEmotes(result.parseJson());
-            this->setEmotes(std::make_shared<EmoteMap>(std::move(parsedSet)));
+        .onSuccess([this, epoch, networkApplied](auto result) {
+            auto bytes = result.getData();
+            writeProviderEmotesCache("global", "frankerfacez", bytes);
+            computeOnWorker(
+                [bytes] {
+                    return std::make_shared<const EmoteMap>(parseGlobalEmotes(
+                        QJsonDocument::fromJson(bytes).object()));
+                },
+                [this, epoch,
+                 networkApplied](std::shared_ptr<const EmoteMap> map) {
+                    if (epoch != this->loadEpoch_)
+                    {
+                        return;
+                    }
+                    networkApplied->store(true);
+                    this->setEmotes(std::move(map));
+                });
         })
         .onError([](auto result) {
             qCWarning(chatterinoFfzemotes)
@@ -340,36 +374,56 @@ void FfzEmotes::loadChannel(
          vipBadgeCallback = std::move(vipBadgeCallback),
          channelBadgesCallback = std::move(channelBadgesCallback), channel,
          channelID, manualRefresh](const auto &result) {
-            writeProviderEmotesCache(channelID, "frankerfacez",
-                                     result.getData());
-            const auto json = result.parseJson();
-
-            auto emoteMap = parseChannelEmotes(json);
-            auto modBadge = parseAuthorityBadge(
-                json["room"]["mod_urls"].toObject(), "Moderator");
-            auto vipBadge = parseAuthorityBadge(
-                json["room"]["vip_badge"].toObject(), "VIP");
-            auto channelBadges =
-                parseChannelBadges(json["room"]["user_badge_ids"].toObject());
-
-            bool hasEmotes = !emoteMap.empty();
-
-            emoteCallback(std::move(emoteMap));
-            modBadgeCallback(std::move(modBadge));
-            vipBadgeCallback(std::move(vipBadge));
-            channelBadgesCallback(std::move(channelBadges));
-            if (auto shared = channel.lock(); manualRefresh && shared)
-            {
-                if (hasEmotes)
-                {
-                    shared->addSystemMessage(
-                        "FrankerFaceZ channel emotes reloaded.");
-                }
-                else
-                {
-                    shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
-                }
-            }
+            auto bytes = result.getData();
+            writeProviderEmotesCache(channelID, "frankerfacez", bytes);
+            computeOnWorker(
+                [bytes] {
+                    const auto json = QJsonDocument::fromJson(bytes).object();
+                    ParsedFfzChannel parsed;
+                    parsed.emotes = parseChannelEmotes(json);
+                    parsed.modBadge = parseAuthorityBadge(
+                        json["room"]["mod_urls"].toObject(), "Moderator");
+                    parsed.vipBadge = parseAuthorityBadge(
+                        json["room"]["vip_badge"].toObject(), "VIP");
+                    parsed.badges = parseChannelBadges(
+                        json["room"]["user_badge_ids"].toObject());
+                    return parsed;
+                },
+                [emoteCallback = std::move(emoteCallback),
+                 modBadgeCallback = std::move(modBadgeCallback),
+                 vipBadgeCallback = std::move(vipBadgeCallback),
+                 channelBadgesCallback = std::move(channelBadgesCallback),
+                 channel, manualRefresh](ParsedFfzChannel parsed) {
+                    const bool hasEmotes = !parsed.emotes.empty();
+                    if (emoteCallback)
+                    {
+                        emoteCallback(std::move(parsed.emotes));
+                    }
+                    if (modBadgeCallback)
+                    {
+                        modBadgeCallback(std::move(parsed.modBadge));
+                    }
+                    if (vipBadgeCallback)
+                    {
+                        vipBadgeCallback(std::move(parsed.vipBadge));
+                    }
+                    if (channelBadgesCallback)
+                    {
+                        channelBadgesCallback(std::move(parsed.badges));
+                    }
+                    if (auto shared = channel.lock(); manualRefresh && shared)
+                    {
+                        if (hasEmotes)
+                        {
+                            shared->addSystemMessage(
+                                "FrankerFaceZ channel emotes reloaded.");
+                        }
+                        else
+                        {
+                            shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
+                        }
+                    }
+                });
         },
 
         [channelID, channel, manualRefresh, cacheHit](const auto &result) {

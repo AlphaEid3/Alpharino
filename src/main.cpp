@@ -17,6 +17,7 @@
 #include "singletons/Paths.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Updates.hpp"
+#include "debug/StartupTrace.hpp"
 #include "util/AttachToConsole.hpp"
 #include "util/IpcQueue.hpp"
 #include "util/SettingsTransfer.hpp"
@@ -55,6 +56,7 @@ using namespace chatterino;
 
 int main(int argc, char **argv)
 {
+    noteStartupEvent(QStringLiteral("process"));
 #ifdef MOLTORINO_VELOPACK_ENABLED
     try
     {

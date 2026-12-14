@@ -1716,6 +1716,15 @@ void Split::showEvent(QShowEvent *event)
     this->ensureHeader();
     this->ensureInput();
     BaseWidget::showEvent(event);
+    if (const auto channel =
+            std::dynamic_pointer_cast<TwitchChannel>(this->getChannel()))
+    {
+        channel->flushDeferredStartupLoads();
+    }
+    if (const auto feature = this->getTwitchFeatureChannel())
+    {
+        feature->flushDeferredStartupLoads();
+    }
     this->scheduleDeferredTwitchRefresh(!shouldUseColdTwitchFeatureDelay());
     this->refreshSelectedYouTube();
 }

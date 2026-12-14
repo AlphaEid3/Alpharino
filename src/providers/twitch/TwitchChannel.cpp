@@ -16,6 +16,7 @@
 #include "controllers/notifications/NotificationController.hpp"
 #include "controllers/twitch/LiveController.hpp"
 #include "debug/AssertInGuiThread.hpp"
+#include "debug/StartupTrace.hpp"
 #include "messages/Emote.hpp"
 #include "messages/Image.hpp"
 #include "messages/Link.hpp"
@@ -52,6 +53,8 @@
 #include "util/FormatTime.hpp"
 #include "util/Helpers.hpp"
 #include "util/PostToThread.hpp"
+
+#include <atomic>
 #include "util/QStringHash.hpp"
 #include "util/VectorMessageSink.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
@@ -76,6 +79,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace chatterino {
 
@@ -122,6 +126,65 @@ constexpr qint64 LOCALLY_CLEARED_RAID_SUPPRESSION_MS = 120'000;
 const QString CLIPS_LINK("https://clips.twitch.tv/%1");
 const QString CLIPS_FAILURE_CLIPS_UNAVAILABLE_TEXT(
     "Failed to create a clip - clips are temporarily unavailable: %1");
+
+constexpr int HIDDEN_TAB_STARTUP_LOAD_FALLBACK_MS = 4000;
+constexpr int HIDDEN_TAB_STARTUP_LOAD_STAGGER_MS = 80;
+
+struct HiddenStartupGate {
+    std::mutex mutex;
+    std::vector<std::weak_ptr<TwitchChannel>> waiting;
+    bool released = false;
+};
+
+HiddenStartupGate &hiddenStartupGate()
+{
+    static HiddenStartupGate gate;
+    return gate;
+}
+
+void enqueueHiddenStartupLoad(const std::weak_ptr<TwitchChannel> &channel)
+{
+    auto &gate = hiddenStartupGate();
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    if (gate.released)
+    {
+        QTimer::singleShot(0, [channel]() {
+            if (auto tc = channel.lock())
+            {
+                tc->flushDeferredStartupLoads();
+            }
+        });
+        return;
+    }
+    gate.waiting.push_back(channel);
+}
+
+void releaseHiddenStartupLoads()
+{
+    std::vector<std::weak_ptr<TwitchChannel>> waiting;
+    {
+        auto &gate = hiddenStartupGate();
+        std::lock_guard<std::mutex> lock(gate.mutex);
+        if (gate.released)
+        {
+            return;
+        }
+        gate.released = true;
+        waiting.swap(gate.waiting);
+    }
+
+    int delayMs = 0;
+    for (const auto &channel : waiting)
+    {
+        QTimer::singleShot(delayMs, [channel]() {
+            if (auto tc = channel.lock())
+            {
+                tc->flushDeferredStartupLoads();
+            }
+        });
+        delayMs += HIDDEN_TAB_STARTUP_LOAD_STAGGER_MS;
+    }
+}
 
 QString nativePinErrorText(const QString &action, HelixPinMessageError error,
                            QString message)
@@ -1331,26 +1394,38 @@ void TwitchChannel::refreshBTTVChannelEmotes(bool manualRefresh)
         return;
     }
 
+    const auto epoch = ++this->bttvEmoteEpoch_;
+    const QString displayName = this->getLocalizedName();
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
     bool cacheHit = readProviderEmotesCache(
         this->roomId(), "betterttv",
-        [weak = this->weakFromThis()](const auto &jsonDoc) {
-            if (auto shared = weak.lock())
-            {
-                auto emoteMap = bttv::detail::parseChannelEmotes(
-                    jsonDoc.object(), shared->getLocalizedName());
-                shared->setBttvEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
-            }
+        [weak = this->weakFromThis(), displayName, epoch,
+         networkApplied](const auto &jsonDoc) {
+            auto emoteMap = bttv::detail::parseChannelEmotes(jsonDoc.object(),
+                                                             displayName);
+            auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
+            runInGuiThread([weak, epoch, networkApplied,
+                            map = std::move(map)]() mutable {
+                auto shared = weak.lock();
+                if (!shared || epoch != shared->bttvEmoteEpoch_ ||
+                    networkApplied->load())
+                {
+                    return;
+                }
+                shared->setBttvEmotes(std::move(map));
+            });
         });
 
     BttvEmotes::loadChannel(
-        this->weak_from_this(), this->roomId(), this->getLocalizedName(),
-        [weak = this->weakFromThis()](auto &&emoteMap) {
-            if (auto shared = weak.lock())
+        this->weak_from_this(), this->roomId(), displayName,
+        [weak = this->weakFromThis(), epoch, networkApplied](auto &&emoteMap) {
+            auto shared = weak.lock();
+            if (!shared || epoch != shared->bttvEmoteEpoch_)
             {
-                shared->setBttvEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
+                return;
             }
+            networkApplied->store(true);
+            shared->setBttvEmotes(std::make_shared<const EmoteMap>(emoteMap));
         },
         manualRefresh, cacheHit);
 }
@@ -1363,20 +1438,36 @@ void TwitchChannel::refreshFFZChannelEmotes(bool manualRefresh)
         return;
     }
 
+    const auto epoch = ++this->ffzEmoteEpoch_;
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
     bool cacheHit = readProviderEmotesCache(
-        this->roomId(), "frankerfacez", [this](const auto &jsonDoc) {
+        this->roomId(), "frankerfacez",
+        [weak = this->weakFromThis(), epoch,
+         networkApplied](const auto &jsonDoc) {
             auto emoteMap = ffz::detail::parseChannelEmotes(jsonDoc.object());
-            this->setFfzEmotes(std::make_shared<const EmoteMap>(emoteMap));
+            auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
+            runInGuiThread([weak, epoch, networkApplied,
+                            map = std::move(map)]() mutable {
+                auto shared = weak.lock();
+                if (!shared || epoch != shared->ffzEmoteEpoch_ ||
+                    networkApplied->load())
+                {
+                    return;
+                }
+                shared->setFfzEmotes(std::move(map));
+            });
         });
 
     FfzEmotes::loadChannel(
         this->weak_from_this(), this->roomId(),
-        [weak = this->weakFromThis()](auto &&emoteMap) {
-            if (auto shared = weak.lock())
+        [weak = this->weakFromThis(), epoch, networkApplied](auto &&emoteMap) {
+            auto shared = weak.lock();
+            if (!shared || epoch != shared->ffzEmoteEpoch_)
             {
-                shared->setFfzEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
+                return;
             }
+            networkApplied->store(true);
+            shared->setFfzEmotes(std::make_shared<const EmoteMap>(emoteMap));
         },
         [weak = this->weakFromThis()](auto &&modBadge) {
             if (auto shared = weak.lock())
@@ -1411,29 +1502,46 @@ void TwitchChannel::refreshSevenTVChannelEmotes(bool manualRefresh)
         return;
     }
 
+    const auto epoch = ++this->seventvEmoteEpoch_;
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
     bool cacheHit = readProviderEmotesCache(
-        this->roomId(), "seventv", [this](auto jsonDoc) {
+        this->roomId(), "seventv",
+        [weak = this->weakFromThis(), epoch,
+         networkApplied](auto jsonDoc) {
             const auto json = jsonDoc.object();
             const auto emoteSet = json["emote_set"].toObject();
             const auto parsedEmotes = emoteSet["emotes"].toArray();
             auto emoteMap = seventv::detail::parseEmotes(
                 parsedEmotes, SeventvEmoteSetKind::Channel);
-            this->setSeventvEmotes(std::make_shared<const EmoteMap>(emoteMap));
+            auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
+            runInGuiThread([weak, epoch, networkApplied,
+                            map = std::move(map)]() mutable {
+                auto shared = weak.lock();
+                if (!shared || epoch != shared->seventvEmoteEpoch_ ||
+                    networkApplied->load())
+                {
+                    return;
+                }
+                shared->setSeventvEmotes(std::move(map));
+            });
         });
 
     SeventvEmotes::loadChannelEmotes(
         this->weak_from_this(), this->roomId(),
-        [weak = this->weakFromThis()](auto &&emoteMap,
-                                      const auto &channelInfo) {
-            if (auto shared = weak.lock())
+        [weak = this->weakFromThis(), epoch,
+         networkApplied](auto &&emoteMap, const auto &channelInfo) {
+            auto shared = weak.lock();
+            if (!shared || epoch != shared->seventvEmoteEpoch_)
             {
-                shared->setSeventvEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
-                shared->updateSeventvData(channelInfo.userID,
-                                          channelInfo.emoteSetID);
-                shared->seventvUserTwitchConnectionIndex_ =
-                    channelInfo.twitchConnectionIndex;
+                return;
             }
+            networkApplied->store(true);
+            shared->setSeventvEmotes(
+                std::make_shared<const EmoteMap>(emoteMap));
+            shared->updateSeventvData(channelInfo.userID,
+                                      channelInfo.emoteSetID);
+            shared->seventvUserTwitchConnectionIndex_ =
+                channelInfo.twitchConnectionIndex;
         },
         manualRefresh, cacheHit);
 }
@@ -2956,9 +3064,16 @@ void TwitchChannel::setRoomId(const QString &id)
         // This is intended for tests and benchmarks. See comment in constructor.
         if (!getApp()->isTest())
         {
+            if (this->shouldDeferHiddenStartupLoads())
+            {
+                this->deferStartupLoads();
+            }
             this->handleRoomIdChanged();
             this->probeSharedChatSession();
-            this->loadRecentMessages();
+            if (!this->startupLoadsDeferred_)
+            {
+                this->loadRecentMessages();
+            }
         }
         this->disconnected_ = false;
         this->lastConnectedAt_ = std::chrono::system_clock::now();
@@ -3903,10 +4018,65 @@ void TwitchChannel::markDisconnected()
     this->disconnected_ = true;
 }
 
+bool TwitchChannel::shouldDeferHiddenStartupLoads() const
+{
+    const auto &name = this->getName();
+    if (name.isEmpty())
+    {
+        return false;
+    }
+    auto *windows = getApp()->getWindows();
+    if (windows == nullptr)
+    {
+        return false;
+    }
+    return windows->isChannelOpenButHidden(name);
+}
+
+void TwitchChannel::deferStartupLoads()
+{
+    this->startupLoadsDeferred_ = true;
+    noteStartupEvent(
+        QStringLiteral("defer channel=%1").arg(this->getName()));
+    const auto generation = ++this->startupLoadGeneration_;
+    enqueueHiddenStartupLoad(this->weakFromThis());
+
+    auto weak = this->weakFromThis();
+    QTimer::singleShot(HIDDEN_TAB_STARTUP_LOAD_FALLBACK_MS,
+                       [weak, generation]() {
+                           auto tc = weak.lock();
+                           if (!tc || tc->startupLoadGeneration_ != generation)
+                           {
+                               return;
+                           }
+                           tc->flushDeferredStartupLoads();
+                       });
+}
+
+void TwitchChannel::flushDeferredStartupLoads()
+{
+    if (!this->startupLoadsDeferred_)
+    {
+        return;
+    }
+    this->startupLoadsDeferred_ = false;
+    ++this->startupLoadGeneration_;
+    noteStartupEvent(
+        QStringLiteral("flush channel=%1").arg(this->getName()));
+    this->refreshFFZChannelEmotes(false);
+    this->refreshBTTVChannelEmotes(false);
+    this->refreshSevenTVChannelEmotes(false);
+    this->loadRecentMessages();
+}
+
 void TwitchChannel::loadRecentMessages()
 {
     if (!getSettings()->loadTwitchMessageHistoryOnConnect)
     {
+        if (isChannelCurrentlyVisible(*this))
+        {
+            releaseHiddenStartupLoads();
+        }
         return;
     }
 
@@ -3944,6 +4114,10 @@ void TwitchChannel::loadRecentMessages()
 
             getApp()->getTwitch()->getMentionsChannel()->fillInMissingMessages(
                 msgs);
+            if (isChannelCurrentlyVisible(*tc))
+            {
+                releaseHiddenStartupLoads();
+            }
         },
         [weak]() {
             auto shared = weak.lock();
@@ -3953,6 +4127,10 @@ void TwitchChannel::loadRecentMessages()
             }
 
             shared->loadingRecentMessages_.clear();
+            if (isChannelCurrentlyVisible(*shared))
+            {
+                releaseHiddenStartupLoads();
+            }
         },
         getSettings()->twitchMessageHistoryLimit.getValue(), std::nullopt,
         std::nullopt, false);
@@ -6474,6 +6652,7 @@ void TwitchChannel::handleRoomIdChanged()
     }
     this->invalidatePinnedMessageRefresh();
     const auto roomId = this->roomId();
+    const bool deferHeavyLoads = this->startupLoadsDeferred_;
     this->refreshPubSub();
     this->refreshBadges();
     this->refreshCheerEmotes();
@@ -6481,6 +6660,11 @@ void TwitchChannel::handleRoomIdChanged()
     this->joinBttvChannel();
     this->listenSevenTVCosmetics();
     getApp()->getTwitchLiveController()->add(this->sharedFromThis());
+
+    if (deferHeavyLoads)
+    {
+        return;
+    }
 
     this->refreshFFZChannelEmotes(false);
     this->refreshBTTVChannelEmotes(false);

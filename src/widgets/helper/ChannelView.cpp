@@ -18,6 +18,7 @@
 #include "controllers/recording/ChatRecordingController.hpp"
 #include "controllers/recording/ChatRecordingMessage.hpp"
 #include "debug/Benchmark.hpp"
+#include "debug/StartupTrace.hpp"
 #include "messages/Emote.hpp"
 #include "messages/Image.hpp"
 #include "messages/layouts/MessageLayout.hpp"
@@ -4955,6 +4956,16 @@ void ChannelView::messagePrepended(MessagePtr &message,
 
 void ChannelView::messageAddedAtStart(std::vector<MessagePtr> &messages)
 {
+    if (!messages.empty())
+    {
+        const auto channelName =
+            this->channel_ ? this->channel_->getName() : QString();
+        noteStartupEvent(QStringLiteral("history channel=%1 count=%2 onscreen=%3")
+                             .arg(channelName)
+                             .arg(messages.size())
+                             .arg(this->isVisible() ? 1 : 0));
+    }
+
     if (!this->messageLayoutsMaterialized_)
     {
         const auto retained = this->channel_->countMessages();

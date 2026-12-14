@@ -7,7 +7,9 @@
 #include "common/Literals.hpp"
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
+#include "util/ComputeOnWorker.hpp"
 
+#include <QJsonDocument>
 #include <QJsonObject>
 
 #include <functional>
@@ -43,17 +45,26 @@ auto makeJsonSuccessCallback(SeventvJsonCallback &&onSuccess,
 {
     return [callback = std::move(onSuccess), onError = std::move(onError)](
                const chatterino::NetworkResult &result) {
-        auto json = result.parseJson();
-        if (json.isEmpty())
-        {
-            if (*onError)
-            {
-                (*onError)(result);
-            }
-            return;
-        }
+        // The document for a busy channel is large enough to freeze chat if
+        // it is parsed on the GUI thread. Parse it on a worker, then continue
+        // on the GUI thread.
+        auto bytes = result.getData();
+        chatterino::computeOnWorker(
+            [bytes] {
+                return QJsonDocument::fromJson(bytes).object();
+            },
+            [callback, onError, result](QJsonObject json) {
+                if (json.isEmpty())
+                {
+                    if (*onError)
+                    {
+                        (*onError)(result);
+                    }
+                    return;
+                }
 
-        callback(json, result.getData());
+                callback(json, result.getData());
+            });
     };
 }
 

@@ -421,6 +421,10 @@ public:
     void refreshFFZChannelEmotes(bool manualRefresh);
     void refreshSevenTVChannelEmotes(bool manualRefresh);
 
+    /// History and third-party emote loads postponed while this channel was
+    /// open on a background tab.
+    void flushDeferredStartupLoads();
+
     void setBttvEmotes(std::shared_ptr<const EmoteMap> &&map);
     void setFfzEmotes(std::shared_ptr<const EmoteMap> &&map);
     void setSeventvEmotes(std::shared_ptr<const EmoteMap> &&map);
@@ -650,12 +654,16 @@ private:
 
     bool anonymous_ = false;
     bool anonymousFallback_ = false;
+    bool startupLoadsDeferred_ = false;
+    std::uint64_t startupLoadGeneration_ = 0;
     void setAnonymousFallback(bool enabled);
     std::shared_ptr<ChannelAvatarSource> channelAvatar_;
 
     void refreshPubSub();
     void refreshBadges();
     void refreshCheerEmotes();
+    bool shouldDeferHiddenStartupLoads() const;
+    void deferStartupLoads();
     void loadRecentMessages();
     void loadRecentMessagesReconnect();
     void cleanUpReplyThreads();
@@ -815,6 +823,10 @@ protected:
     Atomic<std::shared_ptr<const EmoteMap>> bttvEmotes_;
     Atomic<std::shared_ptr<const EmoteMap>> ffzEmotes_;
     Atomic<std::shared_ptr<const EmoteMap>> seventvEmotes_;
+    // Bumped when a refresh starts so a slower older load cannot overwrite it.
+    std::uint64_t bttvEmoteEpoch_{0};
+    std::uint64_t ffzEmoteEpoch_{0};
+    std::uint64_t seventvEmoteEpoch_{0};
     Atomic<std::optional<EmotePtr>> ffzCustomModBadge_;
     Atomic<std::optional<EmotePtr>> ffzCustomVipBadge_;
 

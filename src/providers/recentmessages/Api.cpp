@@ -11,9 +11,11 @@
 #include "common/QLogging.hpp"
 #include "providers/recentmessages/Impl.hpp"
 #include "singletons/Settings.hpp"
+#include "util/ComputeOnWorker.hpp"
 #include "util/PostToThread.hpp"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 
 #include <algorithm>
 
@@ -146,7 +148,25 @@ private:
             return;
         }
 
-        auto root = result.parseJson();
+        auto self = this->shared_from_this();
+        auto bytes = result.getData();
+        computeOnWorker(
+            [bytes] {
+                return QJsonDocument::fromJson(bytes).object();
+            },
+            [self, provider](QJsonObject root) {
+                self->applySuccess(provider, std::move(root));
+            });
+    }
+
+    void applySuccess(const Provider &provider, QJsonObject root)
+    {
+        auto shared = this->channelPtr.lock();
+        if (!shared || isAppAboutToQuit())
+        {
+            return;
+        }
+
         const auto messagesValue = root.value(QStringLiteral("messages"));
         if (!messagesValue.isArray())
         {

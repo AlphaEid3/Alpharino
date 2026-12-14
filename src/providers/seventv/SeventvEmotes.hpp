@@ -137,6 +137,7 @@ public:
 
 private:
     Atomic<std::shared_ptr<const EmoteMap>> global_;
+    std::uint64_t loadEpoch_{0};
 
     std::vector<std::unique_ptr<pajlada::Signals::ScopedConnection>>
         managedConnections;

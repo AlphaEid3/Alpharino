@@ -15,9 +15,13 @@
 #include "providers/bttv/liveupdates/BttvLiveUpdateMessages.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "singletons/Settings.hpp"
+#include "util/ComputeOnWorker.hpp"
 #include "util/Helpers.hpp"
 
+#include <atomic>
+
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QStringLiteral>
 #include <QThread>
@@ -334,19 +338,42 @@ void BttvEmotes::loadEmotes()
         return;
     }
 
-    readProviderEmotesCache("global", "betterttv", [this](const auto &jsonDoc) {
-        auto emotes = this->global_.get();
-        auto parsed = parseGlobalEmotes(jsonDoc.array(), *emotes);
-        this->setEmotes(std::make_shared<EmoteMap>(std::move(parsed)));
-    });
+    const auto epoch = ++this->loadEpoch_;
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
+    readProviderEmotesCache(
+        "global", "betterttv",
+        [this, epoch, networkApplied](const auto &jsonDoc) {
+            auto emotes = this->global_.get();
+            auto parsed = parseGlobalEmotes(jsonDoc.array(), *emotes);
+            auto map = std::make_shared<const EmoteMap>(std::move(parsed));
+            runInGuiThread([this, epoch, networkApplied, map] {
+                if (epoch != this->loadEpoch_ || networkApplied->load())
+                {
+                    return;
+                }
+                this->setEmotes(std::shared_ptr<const EmoteMap>(map));
+            });
+        });
 
     NetworkRequest(QString(globalEmoteApiUrl))
         .timeout(30000)
-        .onSuccess([this](auto result) {
-            writeProviderEmotesCache("global", "betterttv", result.getData());
+        .onSuccess([this, epoch, networkApplied](auto result) {
+            auto bytes = result.getData();
+            writeProviderEmotesCache("global", "betterttv", bytes);
             auto emotes = this->global_.get();
-            auto parsed = parseGlobalEmotes(result.parseJsonArray(), *emotes);
-            this->setEmotes(std::make_shared<EmoteMap>(std::move(parsed)));
+            computeOnWorker(
+                [bytes, emotes] {
+                    return std::make_shared<const EmoteMap>(parseGlobalEmotes(
+                        QJsonDocument::fromJson(bytes).array(), *emotes));
+                },
+                [this, epoch, networkApplied](std::shared_ptr<const EmoteMap> map) {
+                    if (epoch != this->loadEpoch_)
+                    {
+                        return;
+                    }
+                    networkApplied->store(true);
+                    this->setEmotes(std::move(map));
+                });
         })
         .onError([](auto result) {
             qCWarning(chatterinoBttv) << "Failed to fetch global BTTV emotes. "
@@ -370,24 +397,34 @@ void BttvEmotes::loadChannel(std::weak_ptr<Channel> channel,
         QString(bttvChannelEmoteApiUrl) + channelId,
         [callback = std::move(callback), channel, channelId, channelDisplayName,
          manualRefresh](auto result) {
-            auto emotes =
-                parseChannelEmotes(result.parseJson(), channelDisplayName);
-            bool hasEmotes = !emotes.empty();
-            writeProviderEmotesCache(channelId, "betterttv", result.getData());
-            callback(std::move(emotes));
-
-            if (auto shared = channel.lock(); manualRefresh && shared)
-            {
-                if (hasEmotes)
-                {
-                    shared->addSystemMessage(
-                        "BetterTTV channel emotes reloaded.");
-                }
-                else
-                {
-                    shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
-                }
-            }
+            auto bytes = result.getData();
+            writeProviderEmotesCache(channelId, "betterttv", bytes);
+            computeOnWorker(
+                [bytes, channelDisplayName] {
+                    return parseChannelEmotes(
+                        QJsonDocument::fromJson(bytes).object(),
+                        channelDisplayName);
+                },
+                [callback = std::move(callback), channel,
+                 manualRefresh](EmoteMap emotes) {
+                    const bool hasEmotes = !emotes.empty();
+                    if (callback)
+                    {
+                        callback(std::move(emotes));
+                    }
+                    if (auto shared = channel.lock(); manualRefresh && shared)
+                    {
+                        if (hasEmotes)
+                        {
+                            shared->addSystemMessage(
+                                "BetterTTV channel emotes reloaded.");
+                        }
+                        else
+                        {
+                            shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
+                        }
+                    }
+                });
         },
         [channelId, channel, manualRefresh, cacheHit](auto result) {
             auto shared = channel.lock();

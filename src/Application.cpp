@@ -49,6 +49,8 @@
 #include "controllers/twitch/LiveController.hpp"
 #include "controllers/userdata/UserDataController.hpp"
 #include "debug/AssertInGuiThread.hpp"
+#include "debug/GuiStallMonitor.hpp"
+#include "debug/StartupTrace.hpp"
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "providers/bttv/BttvLiveUpdates.hpp"
@@ -418,6 +420,8 @@ void Application::connect()
 
 int Application::run()
 {
+    startGuiStallMonitor();
+
     QTimer::singleShot(0, this->chatRecordings.get(), [this] {
         this->chatRecordings->checkRecovery();
     });
@@ -428,6 +432,10 @@ int Application::run()
     if (!this->args_.isFramelessEmbed)
     {
         this->windows->getMainWindow().show();
+        noteStartupEvent(QStringLiteral("window-shown"));
+        QTimer::singleShot(0, qApp, [] {
+            noteStartupEvent(QStringLiteral("window-responsive"));
+        });
     }
 
     QTimer::singleShot(2500, qApp, [] {

@@ -1166,6 +1166,64 @@ std::set<QString> WindowManager::getVisibleChannelNames() const
     return visible;
 }
 
+bool WindowManager::isChannelOpenButHidden(const QString &channelName) const
+{
+    if (channelName.isEmpty())
+    {
+        return false;
+    }
+
+    const auto matches = [&](const ChannelPtr &channel) {
+        if (!channel)
+        {
+            return false;
+        }
+        if (channel->getName().compare(channelName, Qt::CaseInsensitive) == 0)
+        {
+            return true;
+        }
+        if (const auto *multi =
+                dynamic_cast<const MultiChannel *>(channel.get()))
+        {
+            for (const auto &child : multi->channels())
+            {
+                if (child.channel &&
+                    child.channel->getName().compare(
+                        channelName, Qt::CaseInsensitive) == 0)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    bool open = false;
+    bool visible = false;
+    for (auto *window : this->windows_)
+    {
+        if (auto *page = window->getNotebook().getSelectedPage())
+        {
+            for (auto *split : page->getSplits())
+            {
+                if (matches(split->getChannel()))
+                {
+                    visible = true;
+                }
+            }
+        }
+
+        window->getNotebook().forEachSplit([&](Split *split) {
+            if (matches(split->getChannel()))
+            {
+                open = true;
+            }
+        });
+    }
+
+    return open && !visible;
+}
+
 void WindowManager::encodeTab(SplitContainer *tab, bool isSelected,
                               QJsonObject &obj)
 {
