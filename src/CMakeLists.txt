@@ -98,6 +98,8 @@ set(SOURCE_FILES
         controllers/chat/EmoteUsageStats.hpp
         controllers/chat/HotChat.cpp
         controllers/chat/HotChat.hpp
+        controllers/commands/builtin/Baseline.cpp
+        controllers/commands/builtin/Baseline.hpp
         controllers/commands/builtin/chatterino/Debugging.cpp
         controllers/commands/builtin/chatterino/Debugging.hpp
         controllers/commands/builtin/Misc.cpp
@@ -450,6 +452,9 @@ set(SOURCE_FILES
 
         providers/badgehq/BadgeHQBadges.cpp
         providers/badgehq/BadgeHQBadges.hpp
+
+        providers/baseline/BaselineClient.cpp
+        providers/baseline/BaselineClient.hpp
 
         providers/bluzyrino/BluzyrinoBadges.cpp
         providers/bluzyrino/BluzyrinoBadges.hpp
@@ -954,6 +959,8 @@ set(SOURCE_FILES
 
         widgets/dialogs/BadgePickerDialog.cpp
         widgets/dialogs/BadgePickerDialog.hpp
+        widgets/dialogs/BaselineBansPopup.cpp
+        widgets/dialogs/BaselineBansPopup.hpp
         widgets/dialogs/ChannelFilterEditorDialog.cpp
         widgets/dialogs/ChannelFilterEditorDialog.hpp
         widgets/dialogs/ChannelManagementDialog.cpp

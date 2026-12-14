@@ -39,6 +39,7 @@ QString commandUsage(const QString &command)
         {"/announcepurple", "<message>"},
         {"/ban", "<username> [reason]"},
         {"/banid", "<user-id> [reason]"},
+        {"/baseline", ""},
         {"/block", "<username>"},
         {"/blockterm", "<term>"},
         {"/bot", "[message]"},

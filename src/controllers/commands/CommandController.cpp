@@ -7,6 +7,7 @@
 #include "Application.hpp"
 #include "common/Channel.hpp"
 #include "controllers/accounts/AccountController.hpp"
+#include "controllers/commands/builtin/Baseline.hpp"
 #include "controllers/commands/builtin/chatterino/Debugging.hpp"
 #include "controllers/commands/builtin/kick/KickRawEvent.hpp"
 #include "controllers/commands/builtin/Misc.hpp"
@@ -534,6 +535,8 @@ CommandController::CommandController(const Paths &paths)
     this->registerCommand("/usercard", &commands::openUsercard);
     this->registerCommand("/vanity", &commands::vanity);
     this->registerCommand("/selfbot", &commands::selfbot);
+
+    this->registerCommand("/baseline", &commands::baseline);
 
     this->registerCommand("/rewardrequests", &commands::rewardRequests);
     this->registerCommand("/requests", &commands::rewardRequests, false);
