@@ -7,6 +7,7 @@
 #include "common/Literals.hpp"
 #include "common/QLogging.hpp"
 #include "controllers/accounts/AccountController.hpp"
+#include "debug/StartupTrace.hpp"
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "providers/bttv/BttvEmotes.hpp"
@@ -27,7 +28,6 @@
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchCommon.hpp"
 #include "providers/twitch/TwitchHelpers.hpp"
-#include "debug/StartupTrace.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/WindowManager.hpp"
 #include "util/Helpers.hpp"
@@ -138,13 +138,11 @@ void orderChannelsLiveFirst(std::vector<ChannelPtr> &channels,
     // Live chats first; keep the user's relative tab order within each group.
     std::ranges::stable_partition(channels, channelIsLive);
 
-    const auto offlineBegin =
-        std::ranges::find_if_not(channels, channelIsLive);
-    std::stable_partition(offlineBegin, channels.end(),
-                          [&](const ChannelPtr &channel) {
-                              return channel &&
-                                     visible.contains(channel->getName());
-                          });
+    const auto offlineBegin = std::ranges::find_if_not(channels, channelIsLive);
+    std::stable_partition(
+        offlineBegin, channels.end(), [&](const ChannelPtr &channel) {
+            return channel && visible.contains(channel->getName());
+        });
 }
 
 bool anyChannelKnownLive(const std::vector<ChannelPtr> &channels)
@@ -1194,14 +1192,14 @@ void TwitchIrcServer::joinChannelsLiveFirst(std::vector<ChannelPtr> channels,
         }
 
         queued.insert(channel->getName());
-        noteStartupEvent(
-            QStringLiteral("join-queue %1%2%3")
-                .arg(channel->getName(),
-                     channel->isLive() ? QStringLiteral(" live")
-                                       : QStringLiteral(" offline"),
-                     visible.contains(channel->getName())
-                         ? QStringLiteral(" visible")
-                         : QString()));
+        noteStartupEvent(QStringLiteral("join-queue %1%2%3")
+                             .arg(channel->getName(),
+                                  channel->isLive()
+                                      ? QStringLiteral(" live")
+                                      : QStringLiteral(" offline"),
+                                  visible.contains(channel->getName())
+                                      ? QStringLiteral(" visible")
+                                      : QString()));
         this->joinBucket(anonymous, channel->getName())
             ->send(channel->getName());
     }
@@ -1238,10 +1236,10 @@ void TwitchIrcServer::prefetchLiveStatusForJoins(
         return;
     }
 
-    noteStartupEvent(QStringLiteral("live-prefetch start n=%1 joinAfter=%2")
-                         .arg(logins.size())
-                         .arg(joinAfter ? QStringLiteral("1")
-                                        : QStringLiteral("0")));
+    noteStartupEvent(
+        QStringLiteral("live-prefetch start n=%1 joinAfter=%2")
+            .arg(logins.size())
+            .arg(joinAfter ? QStringLiteral("1") : QStringLiteral("0")));
 
     // One-shot gate so Helix success and the timeout cannot double-join.
     auto finished = std::make_shared<bool>(false);
@@ -1337,8 +1335,7 @@ void TwitchIrcServer::prefetchLiveStatusForJoins(
                 }
             },
             [finish, remainingBatches] {
-                qCWarning(chatterinoIrc)
-                    << "Live-first JOIN prefetch failed";
+                qCWarning(chatterinoIrc) << "Live-first JOIN prefetch failed";
                 if (--(*remainingBatches) == 0)
                 {
                     finish("error");

@@ -245,8 +245,8 @@ private:
     void retryUnconfirmedJoins(bool anonymous);
     void scheduleJoinRetry(bool anonymous);
     void clearJoinAttempts(bool anonymous);
-    void joinChannelsLiveFirst(std::vector<ChannelPtr> channels,
-                               bool anonymous, IrcConnection *connection);
+    void joinChannelsLiveFirst(std::vector<ChannelPtr> channels, bool anonymous,
+                               IrcConnection *connection);
     /// Prefetch Helix live status for `channels`. When `joinAfter` is true,
     /// JOINs are deferred until the response (or a short timeout). When false,
     /// only updates live state and prioritizes already-queued JOINs.
