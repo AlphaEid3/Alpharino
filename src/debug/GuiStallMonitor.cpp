@@ -19,10 +19,12 @@
 #    ifndef WIN32_LEAN_AND_MEAN
 #        define WIN32_LEAN_AND_MEAN
 #    endif
+// clang-format off
+#    include <windows.h>
 #    include <dbghelp.h>
 #    include <psapi.h>
 #    include <share.h>
-#    include <windows.h>
+// clang-format on
 #endif
 
 namespace chatterino {

@@ -147,6 +147,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <utility>
 
@@ -1849,6 +1850,8 @@ QString formatModerationDuration(int seconds)
 
 struct FirstChannelMessage {
     bool found = false;
+    /// Every archive said this channel is not logged. Safe to skip later cards.
+    bool channelMiss = false;
     QString text;
     QDateTime at;
 };
@@ -4661,6 +4664,8 @@ void UserInfoPopup::resetUsercardMessageLoader()
     this->modLogBanCount_ = -1;
     this->modLogCountsRequested_ = false;
     this->firstMessageRequested_ = false;
+    this->firstMessageArchiveSettled_ = false;
+    this->firstMessageTriedUserId_.clear();
     this->firstMessageAt_ = {};
     if (this->ui_.firstMessageLabel != nullptr)
     {
@@ -5038,7 +5043,7 @@ void UserInfoPopup::fetchPublicUsercardMessages(int emptyPageSkipsLeft,
     if (!this->usercardPublicMonthsReady_)
     {
         public_logs::loadMonths(
-            channelName, userName,
+            channelName, userName, this->userId_,
             [self, generation, emptyPageSkipsLeft,
              enableLazyLoadOnSuccess](QVector<public_logs::Month> months) {
                 if (!self ||
@@ -5063,7 +5068,7 @@ void UserInfoPopup::fetchPublicUsercardMessages(int emptyPageSkipsLeft,
                     self->usercardMessagesHasNextPage_ = false;
                     self->usercardMessagesError_.clear();
                     self->usercardMessagesTerminal_ =
-                        QStringLiteral("No public logs for this channel");
+                        QStringLiteral("No logged messages for this user");
                     self->updateUsercardMessagesVisibility();
                     return;
                 }
@@ -5220,8 +5225,8 @@ void UserInfoPopup::fetchPublicUsercardMessages(int emptyPageSkipsLeft,
 
 void UserInfoPopup::requestFirstChannelMessage()
 {
-    if (this->firstMessageRequested_ || this->isKick_ || this->isYouTube_ ||
-        this->isTikTok_ || this->userName_.isEmpty())
+    if (this->isKick_ || this->isYouTube_ || this->isTikTok_ ||
+        this->userName_.isEmpty())
     {
         return;
     }
@@ -5232,100 +5237,95 @@ void UserInfoPopup::requestFirstChannelMessage()
         return;
     }
 
+    // The card often asks once before Helix returns the user id. A renamed
+    // login misses, and the id lookup has to be allowed to run afterwards.
+    const bool retryWithUserId =
+        this->firstMessageRequested_ && !this->firstMessageAt_.isValid() &&
+        !this->firstMessageArchiveSettled_ && !this->userId_.isEmpty() &&
+        this->firstMessageTriedUserId_.isEmpty();
+    if (this->firstMessageRequested_ && !retryWithUserId)
+    {
+        return;
+    }
+    if (retryWithUserId)
+    {
+        ++this->firstMessageGeneration_;
+    }
+
     this->firstMessageRequested_ = true;
+    this->firstMessageTriedUserId_ = this->userId_;
     const auto channelName = twitchChannel->getName();
     const auto userName = this->userName_;
+    const auto userId = this->userId_;
     const auto key = firstChannelMessageKey(channelName, userName);
     if (const auto it = firstChannelMessageCache().constFind(key);
         it != firstChannelMessageCache().cend())
     {
         if (it->found)
         {
+            this->firstMessageArchiveSettled_ = true;
             this->applyFirstChannelMessage(it->at, it->text);
+            return;
         }
-        return;
+        if (it->channelMiss || !userId.isEmpty())
+        {
+            this->firstMessageArchiveSettled_ = true;
+            this->noteModLogFirstMessage();
+            return;
+        }
     }
 
     const auto generation = this->firstMessageGeneration_;
     const QPointer<UserInfoPopup> self(this);
-    public_logs::loadMonths(
-        channelName, userName,
-        [self, generation, key, channelName,
-         userName](QVector<public_logs::Month> months) {
+    const auto settleMiss = [self, generation, key, userId] {
+        if (!self || generation != self->firstMessageGeneration_)
+        {
+            return;
+        }
+        if (userId.isEmpty())
+        {
+            self->firstMessageRequested_ = false;
+            self->firstMessageTriedUserId_.clear();
+            return;
+        }
+        self->firstMessageArchiveSettled_ = true;
+        firstChannelMessageCache().insert(key, {});
+        self->noteModLogFirstMessage();
+    };
+    public_logs::loadOldestMessage(
+        channelName, userName, userId,
+        [self, generation,
+         settleMiss](std::optional<public_logs::ChatLine> line) {
             if (!self || generation != self->firstMessageGeneration_)
             {
                 return;
             }
-            if (months.isEmpty())
+            if (!line || line->text.trimmed().isEmpty() ||
+                !line->sentAt.isValid())
             {
-                firstChannelMessageCache().insert(key, {});
+                settleMiss();
                 return;
             }
-            const auto oldest = months.back();
-            public_logs::loadPage(
-                channelName, userName, oldest, 0, 40, false,
-                [self, generation, key](public_logs::Page page) {
-                    if (!self || generation != self->firstMessageGeneration_)
-                    {
-                        return;
-                    }
-                    const public_logs::ChatLine *chosen = nullptr;
-                    for (const auto &line : page.messages)
-                    {
-                        if (chosen == nullptr || line.sentAt < chosen->sentAt)
-                        {
-                            chosen = &line;
-                        }
-                    }
-                    for (const auto &line : page.moderation)
-                    {
-                        moderation_history::Event event;
-                        event.login = line.login;
-                        event.userId = line.userId;
-                        event.channel = line.channel;
-                        event.channelId = line.channelId;
-                        event.kind = line.isBan
-                                         ? moderation_history::Kind::Ban
-                                         : moderation_history::Kind::Timeout;
-                        event.durationSeconds =
-                            line.isBan ? -1 : line.durationSeconds;
-                        event.at = line.at;
-                        event.source = QStringLiteral("public-logs");
-                        moderation_history::record(std::move(event));
-                    }
-                    self->refreshModerationHistoryLine();
-                    if (chosen == nullptr)
-                    {
-                        firstChannelMessageCache().insert(key, {});
-                        return;
-                    }
-                    self->applyFirstChannelMessage(chosen->sentAt,
-                                                   chosen->text);
-                },
-                [self, generation, key](public_logs::Status status, QString) {
-                    if (!self || generation != self->firstMessageGeneration_)
-                    {
-                        return;
-                    }
-                    if (status == public_logs::Status::NotLogged)
-                    {
-                        firstChannelMessageCache().insert(key, {});
-                        return;
-                    }
-                    self->firstMessageRequested_ = false;
-                });
+            self->firstMessageArchiveSettled_ = true;
+            self->applyFirstChannelMessage(line->sentAt, line->text);
         },
-        [self, generation, key](public_logs::Status status, QString) {
+        [self, generation, settleMiss, key](public_logs::Status status,
+                                            QString) {
             if (!self || generation != self->firstMessageGeneration_)
             {
                 return;
             }
             if (status == public_logs::Status::NotLogged)
             {
-                firstChannelMessageCache().insert(key, {});
+                FirstChannelMessage missed;
+                missed.channelMiss = true;
+                firstChannelMessageCache().insert(key, missed);
+                self->firstMessageArchiveSettled_ = true;
+                self->noteModLogFirstMessage();
                 return;
             }
             self->firstMessageRequested_ = false;
+            self->firstMessageTriedUserId_.clear();
         });
 }
 
@@ -5372,7 +5372,14 @@ void UserInfoPopup::applyFirstChannelMessage(const QDateTime &at,
 
 void UserInfoPopup::noteModLogFirstMessage()
 {
-    if (!this->usercardMessagesChannel_)
+    // Mod logs are the recent window. They are not the first message when a
+    // public archive still has an older line, and a partial page is not the
+    // first message either.
+    if (!this->firstMessageArchiveSettled_ || this->firstMessageAt_.isValid())
+    {
+        return;
+    }
+    if (!this->usercardMessagesChannel_ || this->usercardMessagesHasNextPage_)
     {
         return;
     }

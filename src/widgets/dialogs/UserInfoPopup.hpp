@@ -319,6 +319,8 @@ private:
     bool historyRefreshQueued_ = false;
     uint64_t firstMessageGeneration_ = 0;
     bool firstMessageRequested_ = false;
+    bool firstMessageArchiveSettled_ = false;
+    QString firstMessageTriedUserId_;
     QDateTime firstMessageAt_;
 
     QString kickUserSlug_;
