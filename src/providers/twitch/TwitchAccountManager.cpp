@@ -285,9 +285,10 @@ const std::vector<QStringView> AUTH_SCOPES{
 
     u"moderator:manage:blocked_terms",
 
+    // Twitch accepts this scope for listing, resolving, and the unban-request
+    // EventSub topics. moderator:read:unban_requests is only an alternate
+    // view-only scope, so requiring it warns accounts that already work.
     u"moderator:manage:unban_requests",
-
-    u"moderator:read:unban_requests",
 
     u"moderator:read:moderators",
 

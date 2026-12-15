@@ -21,6 +21,7 @@ UnbanRequestLinkTarget parseUnbanRequestLink(const QString &value);
 
 /// Set ALPHARINO_MOCK_UNBAN=1 to open sample data. That path never calls
 /// Helix, so Approve and Deny cannot resolve a real request.
+/// ALPHARINO_MOCK_UNBAN_OPEN=1 also opens the sample window at startup.
 bool unbanRequestPreviewEnabled();
 
 void showUnbanRequestHelper(const QString &channelId,

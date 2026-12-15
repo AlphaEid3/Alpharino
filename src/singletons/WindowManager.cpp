@@ -27,6 +27,7 @@
 #include "util/SignalListener.hpp"
 #include "widgets/AccountSwitchPopup.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
+#include "widgets/dialogs/UnbanRequestHelperDialog.hpp"
 #include "widgets/FramelessEmbedWindow.hpp"
 #include "widgets/helper/NotebookTab.hpp"
 #include "widgets/Notebook.hpp"
@@ -1592,6 +1593,16 @@ void WindowManager::applyWindowLayout(const WindowLayout &layout)
         }
         window.getNotebook().finishRestoringTabGroups();
         window.show();
+
+        // Test-only. Opens the fake unban list without typing a chat command.
+        if (type == WindowType::Main && unbanRequestPreviewEnabled() &&
+            qEnvironmentVariableIsSet("ALPHARINO_MOCK_UNBAN_OPEN"))
+        {
+            auto *main = &window;
+            QTimer::singleShot(0, main, [main] {
+                showUnbanRequestHelper({}, {}, main);
+            });
+        }
 
         // Set window state
         switch (windowData.state_)

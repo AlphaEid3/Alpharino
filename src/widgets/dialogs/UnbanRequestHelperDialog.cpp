@@ -30,6 +30,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -72,10 +73,10 @@ bool scopesNeedRelogin()
     {
         return false;
     }
+    // Listing works with read or manage. Resolving needs manage, and manage
+    // already includes listing, so a token with manage is not missing anything.
     return !manager.currentTokenHasScope(
-               QStringLiteral("moderator:read:unban_requests")) ||
-           !manager.currentTokenHasScope(
-               QStringLiteral("moderator:manage:unban_requests"));
+        QStringLiteral("moderator:manage:unban_requests"));
 }
 
 class UnbanRequestHelperDialog : public QDialog
@@ -104,6 +105,7 @@ public:
 
         this->list_ = new QListWidget(this);
         this->list_->setMaximumHeight(140);
+        this->list_->setSelectionMode(QAbstractItemView::SingleSelection);
         layout->addWidget(this->list_);
 
         this->requestLabel_ = new QLabel(this);
@@ -126,6 +128,12 @@ public:
         {
             this->notes_->addItem(preset);
         }
+        this->notes_->setCurrentIndex(-1);
+        if (auto *edit = this->notes_->lineEdit())
+        {
+            edit->clear();
+            edit->setPlaceholderText(QStringLiteral("Optional note"));
+        }
         auto *remember = new QPushButton(QStringLiteral("Remember note"), this);
         noteRow->addWidget(this->notes_, 1);
         noteRow->addWidget(remember);
@@ -146,6 +154,10 @@ public:
         QObject::connect(this->list_, &QListWidget::currentRowChanged, this,
                          [this](int row) {
                              this->showRow(row);
+                         });
+        QObject::connect(this->list_, &QListWidget::itemChanged, this,
+                         [this](QListWidgetItem *) {
+                             this->setBusy(false);
                          });
         QObject::connect(remember, &QPushButton::clicked, this, [this] {
             this->rememberNote();
@@ -202,8 +214,34 @@ private:
 
     void setBusy(bool busy)
     {
-        this->approve_->setEnabled(!busy && this->list_->currentRow() >= 0);
-        this->deny_->setEnabled(!busy && this->list_->currentRow() >= 0);
+        const bool ready = !busy && !this->checkedRequests().isEmpty();
+        this->approve_->setEnabled(ready);
+        this->deny_->setEnabled(ready);
+        this->list_->setEnabled(!busy);
+        this->notes_->setEnabled(!busy);
+    }
+
+    QVector<HelixUnbanRequest> checkedRequests() const
+    {
+        QVector<HelixUnbanRequest> chosen;
+        for (int i = 0; i < this->list_->count(); ++i)
+        {
+            const auto *item = this->list_->item(i);
+            if (item->checkState() != Qt::Checked)
+            {
+                continue;
+            }
+            const auto id = item->data(Qt::UserRole).toString();
+            for (const auto &request : this->requests_)
+            {
+                if (request.id == id)
+                {
+                    chosen.push_back(request);
+                    break;
+                }
+            }
+        }
+        return chosen;
     }
 
     void reload()
@@ -263,6 +301,7 @@ private:
 
     void fillList()
     {
+        const QSignalBlocker blocker(this->list_);
         this->list_->clear();
         int focus = 0;
         for (int i = 0; i < this->requests_.size(); ++i)
@@ -272,6 +311,7 @@ private:
                                                          : request.userName;
             auto *item = new QListWidgetItem(name, this->list_);
             item->setData(Qt::UserRole, request.id);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
             if (!this->focusId_.isEmpty() && request.id == this->focusId_)
             {
                 focus = i;
@@ -284,7 +324,13 @@ private:
             this->showRow(-1);
             return;
         }
+        for (int i = 0; i < this->list_->count(); ++i)
+        {
+            this->list_->item(i)->setCheckState(i == focus ? Qt::Checked
+                                                           : Qt::Unchecked);
+        }
         this->list_->setCurrentRow(focus);
+        this->showRow(focus);
     }
 
     void showRow(int row)
@@ -700,23 +746,48 @@ private:
 
     void resolveSelected(bool approve)
     {
-        const auto row = this->list_->currentRow();
-        if (row < 0 || row >= this->requests_.size())
+        const auto chosen = this->checkedRequests();
+        if (chosen.isEmpty())
         {
             return;
         }
-        const auto request = this->requests_.at(row);
-        const auto name =
-            request.userName.isEmpty() ? request.userLogin : request.userName;
         const auto verb =
             approve ? QStringLiteral("Approve") : QStringLiteral("Deny");
+        const auto count = chosen.size();
+        QStringList names;
+        for (const auto &request : chosen)
+        {
+            names.push_back(request.userName.isEmpty() ? request.userLogin
+                                                       : request.userName);
+        }
+        auto who = names.join(QStringLiteral(", "));
+        if (who.size() > 180)
+        {
+            who = who.left(177) + QStringLiteral("...");
+        }
+        const auto note = this->notes_->currentText().trimmed();
+        QStringList info;
+        info.push_back(
+            count == 1
+                ? QStringLiteral("1 request will be resolved.")
+                : QStringLiteral("%1 requests will be resolved.").arg(count));
+        info.push_back(who);
+        if (!note.isEmpty())
+        {
+            info.push_back(note);
+        }
+        if (this->preview_)
+        {
+            info.push_back(QStringLiteral("Preview only. Nothing was sent."));
+        }
+
         QMessageBox box(this);
         box.setWindowTitle(verb);
         box.setText(
-            QStringLiteral("%1 the unban request from %2?").arg(verb, name));
-        box.setInformativeText(
-            this->preview_ ? QStringLiteral("Preview only. Nothing was sent.")
-                           : this->notes_->currentText().trimmed());
+            count == 1
+                ? QStringLiteral("%1 1 unban request?").arg(verb)
+                : QStringLiteral("%1 %2 unban requests?").arg(verb).arg(count));
+        box.setInformativeText(info.join(QStringLiteral("\n")));
         box.setStandardButtons(QMessageBox::Cancel | QMessageBox::Ok);
         box.setDefaultButton(QMessageBox::Cancel);
         if (box.exec() != QMessageBox::Ok)
@@ -730,18 +801,45 @@ private:
             return;
         }
         this->setBusy(true);
+        this->resolveAt(chosen, approve, 0, 0, {});
+    }
+
+    void resolveAt(const QVector<HelixUnbanRequest> &chosen, bool approve,
+                   int index, int done, const QString &firstError)
+    {
+        if (index >= chosen.size())
+        {
+            if (done == 0 && !firstError.isEmpty())
+            {
+                this->status_->setText(firstError);
+            }
+            else if (!firstError.isEmpty())
+            {
+                this->status_->setText(QStringLiteral("Resolved %1. %2")
+                                           .arg(done)
+                                           .arg(firstError));
+            }
+            else
+            {
+                this->status_->setText(
+                    QStringLiteral("Resolved %1.").arg(done));
+            }
+            this->fillList();
+            this->setBusy(false);
+            return;
+        }
+
+        const auto id = chosen.at(index).id;
         const QPointer<UnbanRequestHelperDialog> self(this);
-        const auto id = request.id;
         resolveUnbanRequest(
             this->channelId_, {}, id,
             approve ? QStringLiteral("approved") : QStringLiteral("denied"),
             this->notes_->currentText(),
-            [self, id] {
+            [self, chosen, approve, index, done, firstError, id] {
                 if (!self)
                 {
                     return;
                 }
-                self->status_->setText(QStringLiteral("Resolved."));
                 for (int i = 0; i < self->requests_.size(); ++i)
                 {
                     if (self->requests_.at(i).id == id)
@@ -750,15 +848,16 @@ private:
                         break;
                     }
                 }
-                self->fillList();
+                self->resolveAt(chosen, approve, index + 1, done + 1,
+                                firstError);
             },
-            [self](QString error) {
+            [self, chosen, approve, index, done, firstError](QString error) {
                 if (!self)
                 {
                     return;
                 }
-                self->status_->setText(error);
-                self->setBusy(false);
+                self->resolveAt(chosen, approve, index + 1, done,
+                                firstError.isEmpty() ? error : firstError);
             });
     }
 
