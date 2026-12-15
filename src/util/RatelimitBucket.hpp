@@ -19,6 +19,9 @@ public:
                     std::function<void(QString)> callback, QObject *parent);
 
     void send(QString channel);
+    /// Moves a still-queued channel to the front of the pending queue.
+    /// No-op when the channel is not pending.
+    void prioritize(const QString &channel);
     void clearPending();
     void removePending(const QString &channel);
 

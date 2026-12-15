@@ -49,3 +49,30 @@ TEST(RatelimitBucket, BatchTwoParts)
 
     EXPECT_EQ(n, 6);
 }
+
+TEST(RatelimitBucket, PrioritizePending)
+{
+    const int cooldown = 100;
+    QStringList sent;
+    auto cb = [&sent](QString msg) {
+        sent.append(msg);
+    };
+    auto bucket = std::make_unique<RatelimitBucket>(1, cooldown, cb, nullptr);
+    bucket->send("a");
+    EXPECT_EQ(sent, QStringList({"a"}));
+
+    bucket->send("b");
+    bucket->send("c");
+    bucket->send("d");
+    bucket->prioritize("d");
+
+    QCoreApplication::processEvents();
+    std::this_thread::sleep_for(std::chrono::milliseconds{cooldown});
+    QCoreApplication::processEvents();
+    EXPECT_EQ(sent, QStringList({"a", "d"}));
+
+    QCoreApplication::processEvents();
+    std::this_thread::sleep_for(std::chrono::milliseconds{cooldown});
+    QCoreApplication::processEvents();
+    EXPECT_EQ(sent, QStringList({"a", "d", "b"}));
+}

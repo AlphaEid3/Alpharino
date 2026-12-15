@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <vector>
 
 namespace chatterino {
 
@@ -62,6 +63,13 @@ public:
         this->connect();
     }
     virtual void reconnectAnonymousChannels() = 0;
+
+    /// Prefer joining this channel sooner when its JOIN is still queued.
+    /// Used so live channels connect before offline ones after startup.
+    virtual void prioritizeJoin(const QString &channelName)
+    {
+        (void)channelName;
+    }
 
     virtual void addFakeMessage(const QString &data) = 0;
 
@@ -156,6 +164,7 @@ public:
     void reconnectChannel(const std::shared_ptr<TwitchChannel> &channel,
                           bool reconnectAnonymous = true) override;
     void reconnectAnonymousChannels() override;
+    void prioritizeJoin(const QString &channelName) override;
 
     void open(ConnectionType type);
 
@@ -236,6 +245,14 @@ private:
     void retryUnconfirmedJoins(bool anonymous);
     void scheduleJoinRetry(bool anonymous);
     void clearJoinAttempts(bool anonymous);
+    void joinChannelsLiveFirst(std::vector<ChannelPtr> channels,
+                               bool anonymous, IrcConnection *connection);
+    /// Prefetch Helix live status for `channels`. When `joinAfter` is true,
+    /// JOINs are deferred until the response (or a short timeout). When false,
+    /// only updates live state and prioritizes already-queued JOINs.
+    void prefetchLiveStatusForJoins(const std::vector<ChannelPtr> &channels,
+                                    bool anonymous, IrcConnection *connection,
+                                    bool joinAfter);
     void cancelJoinAttempt(const QString &channelName, bool anonymous);
 
     struct PendingJoin {

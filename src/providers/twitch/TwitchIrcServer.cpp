@@ -27,8 +27,10 @@
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchCommon.hpp"
 #include "providers/twitch/TwitchHelpers.hpp"
+#include "debug/StartupTrace.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/WindowManager.hpp"
+#include "util/Helpers.hpp"
 #include "util/PostToThread.hpp"
 #include "util/RatelimitBucket.hpp"
 #include "util/Twitch.hpp"
@@ -50,6 +52,8 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <vector>
 
 using namespace std::chrono_literals;
 
@@ -59,6 +63,10 @@ constexpr int JOIN_RATELIMIT_BUDGET = 18;
 constexpr int JOIN_RATELIMIT_COOLDOWN = 12500;
 constexpr int JOIN_CONFIRMATION_TIMEOUT = 15000;
 constexpr int JOIN_MAX_ATTEMPTS = 3;
+/// Wait at most this long for Helix live status before joining non-visible
+/// channels on a cold startup. Visible tabs still join immediately.
+constexpr int LIVE_FIRST_JOIN_TIMEOUT_MS = 400;
+constexpr int LIVE_STATUS_PREFETCH_BATCH = 100;
 
 using namespace chatterino;
 
@@ -117,6 +125,31 @@ QString makePrivmsg(const QString &channelName, const QString &message,
 
     return prefix + QStringLiteral("PRIVMSG #") + channelName +
            QStringLiteral(" :") + message;
+}
+
+bool channelIsLive(const ChannelPtr &channel)
+{
+    return channel && channel->isLive();
+}
+
+void orderChannelsLiveFirst(std::vector<ChannelPtr> &channels,
+                            const std::set<QString> &visible)
+{
+    // Live chats first; keep the user's relative tab order within each group.
+    std::ranges::stable_partition(channels, channelIsLive);
+
+    const auto offlineBegin =
+        std::ranges::find_if_not(channels, channelIsLive);
+    std::stable_partition(offlineBegin, channels.end(),
+                          [&](const ChannelPtr &channel) {
+                              return channel &&
+                                     visible.contains(channel->getName());
+                          });
+}
+
+bool anyChannelKnownLive(const std::vector<ChannelPtr> &channels)
+{
+    return std::ranges::any_of(channels, channelIsLive);
 }
 
 void sendHelixMessage(const std::shared_ptr<TwitchChannel> &channel,
@@ -1114,6 +1147,207 @@ void TwitchIrcServer::cancelJoinAttempt(const QString &dirtyChannelName,
     this->scheduleJoinRetry(anonymous);
 }
 
+void TwitchIrcServer::prioritizeJoin(const QString &dirtyChannelName)
+{
+    const auto channelName = cleanChannelName(dirtyChannelName);
+    if (channelName.isEmpty() || channelName.startsWith('/'))
+    {
+        return;
+    }
+
+    noteStartupEvent(QStringLiteral("prioritize-join %1").arg(channelName));
+
+    if (auto *bucket = this->joinBucket_.get())
+    {
+        bucket->prioritize(channelName);
+    }
+
+    if (auto *connection = this->anonymousReadAssignments_.value(channelName))
+    {
+        if (auto *bucket = this->anonymousJoinBuckets_.value(connection))
+        {
+            bucket->prioritize(channelName);
+        }
+    }
+}
+
+void TwitchIrcServer::joinChannelsLiveFirst(std::vector<ChannelPtr> channels,
+                                            bool anonymous,
+                                            IrcConnection *connection)
+{
+    auto visible = getApp()->getWindows()->getVisibleChannelNames();
+    orderChannelsLiveFirst(channels, visible);
+
+    QSet<QString> queued;
+    for (const auto &channel : channels)
+    {
+        if (!channel || channel->getName().startsWith("/") ||
+            queued.contains(channel->getName()))
+        {
+            continue;
+        }
+        if (anonymous && connection != nullptr &&
+            this->anonymousReadAssignments_.value(channel->getName()) !=
+                connection)
+        {
+            continue;
+        }
+
+        queued.insert(channel->getName());
+        noteStartupEvent(
+            QStringLiteral("join-queue %1%2%3")
+                .arg(channel->getName(),
+                     channel->isLive() ? QStringLiteral(" live")
+                                       : QStringLiteral(" offline"),
+                     visible.contains(channel->getName())
+                         ? QStringLiteral(" visible")
+                         : QString()));
+        this->joinBucket(anonymous, channel->getName())
+            ->send(channel->getName());
+    }
+}
+
+void TwitchIrcServer::prefetchLiveStatusForJoins(
+    const std::vector<ChannelPtr> &channels, bool anonymous,
+    IrcConnection *connection, bool joinAfter)
+{
+    QStringList logins;
+    logins.reserve(static_cast<qsizetype>(channels.size()));
+    QSet<QString> seen;
+    for (const auto &channel : channels)
+    {
+        if (!channel || channel->getName().startsWith("/"))
+        {
+            continue;
+        }
+        const auto login = cleanChannelName(channel->getName());
+        if (login.isEmpty() || seen.contains(login))
+        {
+            continue;
+        }
+        seen.insert(login);
+        logins.append(login);
+    }
+
+    if (logins.isEmpty())
+    {
+        if (joinAfter)
+        {
+            this->joinChannelsLiveFirst(channels, anonymous, connection);
+        }
+        return;
+    }
+
+    noteStartupEvent(QStringLiteral("live-prefetch start n=%1 joinAfter=%2")
+                         .arg(logins.size())
+                         .arg(joinAfter ? QStringLiteral("1")
+                                        : QStringLiteral("0")));
+
+    // One-shot gate so Helix success and the timeout cannot double-join.
+    auto finished = std::make_shared<bool>(false);
+    auto finish = [this, channels, anonymous, connection, finished,
+                   joinAfter](const char *reason) {
+        if (*finished)
+        {
+            return;
+        }
+        *finished = true;
+        noteStartupEvent(QStringLiteral("live-prefetch done %1").arg(reason));
+        if (joinAfter)
+        {
+            this->joinChannelsLiveFirst(channels, anonymous, connection);
+        }
+    };
+
+    if (joinAfter)
+    {
+        QTimer::singleShot(LIVE_FIRST_JOIN_TIMEOUT_MS, this, [finish] {
+            finish("timeout");
+        });
+    }
+
+    auto remainingBatches = std::make_shared<int>(0);
+    const auto batches =
+        splitListIntoBatches(logins, LIVE_STATUS_PREFETCH_BATCH);
+    *remainingBatches = static_cast<int>(batches.size());
+
+    for (const auto &batch : batches)
+    {
+        getHelix()->fetchStreams(
+            {}, batch,
+            [this, batch, finish,
+             remainingBatches](const std::vector<HelixStream> &streams) {
+                QSet<QString> liveLogins;
+                for (const auto &stream : streams)
+                {
+                    const auto login = cleanChannelName(stream.userLogin);
+                    liveLogins.insert(login);
+
+                    auto channel = this->getChannelOrEmpty(login);
+                    auto *twitchChannel =
+                        dynamic_cast<TwitchChannel *>(channel.get());
+                    if (!twitchChannel)
+                    {
+                        channel = this->getAnonymousChannelOrEmpty(login);
+                        twitchChannel =
+                            dynamic_cast<TwitchChannel *>(channel.get());
+                    }
+                    if (!twitchChannel)
+                    {
+                        continue;
+                    }
+
+                    // Mark live before setRoomId so hidden live tabs load
+                    // recent messages immediately instead of deferring.
+                    twitchChannel->updateStreamStatus(stream, true);
+                    if (twitchChannel->roomId().isEmpty() &&
+                        !stream.userId.isEmpty())
+                    {
+                        twitchChannel->setRoomId(stream.userId);
+                    }
+                    this->prioritizeJoin(login);
+                    noteStartupEvent(
+                        QStringLiteral("live-prefetch hit %1").arg(login));
+                }
+
+                for (const auto &login : batch)
+                {
+                    if (liveLogins.contains(cleanChannelName(login)))
+                    {
+                        continue;
+                    }
+                    auto channel = this->getChannelOrEmpty(login);
+                    auto *twitchChannel =
+                        dynamic_cast<TwitchChannel *>(channel.get());
+                    if (!twitchChannel)
+                    {
+                        channel = this->getAnonymousChannelOrEmpty(login);
+                        twitchChannel =
+                            dynamic_cast<TwitchChannel *>(channel.get());
+                    }
+                    if (twitchChannel && !twitchChannel->isLive())
+                    {
+                        twitchChannel->updateStreamStatus(std::nullopt, true);
+                    }
+                }
+
+                if (--(*remainingBatches) == 0)
+                {
+                    finish("helix");
+                }
+            },
+            [finish, remainingBatches] {
+                qCWarning(chatterinoIrc)
+                    << "Live-first JOIN prefetch failed";
+                if (--(*remainingBatches) == 0)
+                {
+                    finish("error");
+                }
+            },
+            [] {});
+    }
+}
+
 void TwitchIrcServer::onReadConnected(IrcConnection *connection)
 {
     (void)connection;
@@ -1122,21 +1356,51 @@ void TwitchIrcServer::onReadConnected(IrcConnection *connection)
     this->clearJoinAttempts(false);
     this->accountReconnects_ = accountReconnects;
 
-    auto activeChannels = this->readChannels(false);
+    std::vector<ChannelPtr> activeChannels;
+    {
+        auto listed = this->readChannels(false);
+        activeChannels.assign(listed.begin(), listed.end());
+    }
 
     auto visible = getApp()->getWindows()->getVisibleChannelNames();
+    const bool knownLive = anyChannelKnownLive(activeChannels);
 
-    std::ranges::stable_partition(activeChannels, [&](const auto &chan) {
-        return visible.contains(chan->getName());
-    });
-
-    for (const auto &channel : activeChannels)
+    if (knownLive)
     {
-        if (channel->getName().startsWith("/"))
+        // Reconnect / already-checked session: join live chats first.
+        this->joinChannelsLiveFirst(activeChannels, false, nullptr);
+    }
+    else
+    {
+        // Cold startup: keep the selected tab snappy, then join the rest
+        // live-first once Helix answers (or the short timeout fires).
+        std::vector<ChannelPtr> immediate;
+        std::vector<ChannelPtr> deferred;
+        immediate.reserve(activeChannels.size());
+        deferred.reserve(activeChannels.size());
+        for (const auto &channel : activeChannels)
         {
-            continue;
+            if (channel && visible.contains(channel->getName()))
+            {
+                immediate.push_back(channel);
+            }
+            else
+            {
+                deferred.push_back(channel);
+            }
         }
-        this->joinBucket_->send(channel->getName());
+
+        this->joinChannelsLiveFirst(immediate, false, nullptr);
+        if (deferred.empty())
+        {
+            // All restored channels are on a visible tab — still prefetch so
+            // live ones climb the remaining JOIN rate-limit queue.
+            this->prefetchLiveStatusForJoins(immediate, false, nullptr, false);
+        }
+        else
+        {
+            this->prefetchLiveStatusForJoins(deferred, false, nullptr, true);
+        }
     }
 
     for (const auto &name : this->accountReconnects_)
@@ -1171,7 +1435,11 @@ void TwitchIrcServer::onReadConnected(IrcConnection *connection)
 
 void TwitchIrcServer::onAnonymousReadConnected(IrcConnection *connection)
 {
-    auto activeChannels = this->readChannels(true);
+    std::vector<ChannelPtr> activeChannels;
+    {
+        auto listed = this->readChannels(true);
+        activeChannels.assign(listed.begin(), listed.end());
+    }
     activeChannels.erase(
         std::remove_if(activeChannels.begin(), activeChannels.end(),
                        [this, connection](const auto &channel) {
@@ -1185,21 +1453,37 @@ void TwitchIrcServer::onAnonymousReadConnected(IrcConnection *connection)
     }
 
     auto visible = getApp()->getWindows()->getVisibleChannelNames();
+    const bool knownLive = anyChannelKnownLive(activeChannels);
 
-    std::ranges::stable_partition(activeChannels, [&](const auto &chan) {
-        return visible.contains(chan->getName());
-    });
-
-    QSet<QString> joined;
-    for (const auto &channel : activeChannels)
+    if (knownLive)
     {
-        if (channel->getName().startsWith("/") ||
-            joined.contains(channel->getName()))
+        this->joinChannelsLiveFirst(activeChannels, true, connection);
+    }
+    else
+    {
+        std::vector<ChannelPtr> immediate;
+        std::vector<ChannelPtr> deferred;
+        for (const auto &channel : activeChannels)
         {
-            continue;
+            if (channel && visible.contains(channel->getName()))
+            {
+                immediate.push_back(channel);
+            }
+            else
+            {
+                deferred.push_back(channel);
+            }
         }
-        joined.insert(channel->getName());
-        this->joinBucket(true, channel->getName())->send(channel->getName());
+        this->joinChannelsLiveFirst(immediate, true, connection);
+        if (deferred.empty())
+        {
+            this->prefetchLiveStatusForJoins(immediate, true, connection,
+                                             false);
+        }
+        else
+        {
+            this->prefetchLiveStatusForJoins(deferred, true, connection, true);
+        }
     }
 
     auto connectedMsg = makeSystemMessage("connected anonymously");

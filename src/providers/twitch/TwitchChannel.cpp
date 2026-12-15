@@ -173,6 +173,12 @@ void releaseHiddenStartupLoads()
         waiting.swap(gate.waiting);
     }
 
+    // Flush live channels first so their chat history loads sooner.
+    std::ranges::stable_partition(waiting, [](const auto &weak) {
+        auto channel = weak.lock();
+        return channel && channel->isLive();
+    });
+
     int delayMs = 0;
     for (const auto &channel : waiting)
     {
@@ -1753,6 +1759,12 @@ void TwitchChannel::onLiveStatusChanged(bool isLive, bool isInitialUpdate)
     {
         qCDebug(chatterinoTwitch).nospace().noquote()
             << "[TwitchChannel " << this->getName() << "] Online";
+
+        // If IRC JOINs are still queued, pull this live channel forward.
+        if (auto *twitch = getApp()->getTwitch())
+        {
+            twitch->prioritizeJoin(this->getName());
+        }
 
         QString streamId;
         QString title;
@@ -4025,6 +4037,11 @@ void TwitchChannel::markDisconnected()
 
 bool TwitchChannel::shouldDeferHiddenStartupLoads() const
 {
+    // Live chats should load immediately even on background tabs.
+    if (this->isLive())
+    {
+        return false;
+    }
     const auto &name = this->getName();
     if (name.isEmpty())
     {
