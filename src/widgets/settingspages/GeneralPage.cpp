@@ -1009,6 +1009,12 @@ void GeneralPage::initLayout(GeneralPageView &layout)
 
         SettingWidget::checkbox("Receive beta updates", s.betaUpdates)
             ->addTo(layout);
+        SettingWidget::checkbox("Automatically check for Alpharino updates",
+                                s.alpharinoAutomaticUpdates)
+            ->setTooltip(
+                "Look for a newer Alpharino build about 30 seconds after "
+                "startup, and at most once every 6 hours.")
+            ->addTo(layout);
     }
     else
     {

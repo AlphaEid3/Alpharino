@@ -1,6 +1,6 @@
 #include "widgets/buttons/InitMoltorinoUpdateButton.hpp"
 
-#include "providers/moltorino/MoltorinoUpdater.hpp"
+#include "providers/alpharino/AlpharinoUpdater.hpp"
 #include "widgets/buttons/PixmapButton.hpp"
 
 namespace chatterino {
@@ -12,11 +12,17 @@ void initMoltorinoUpdateButton(PixmapButton &button,
     button.hide();
 
     QObject::connect(&button, &Button::leftClicked, [] {
-        getMoltorinoUpdater()->requestUpdatePrompt();
+        auto *updater = getAlpharinoUpdater();
+        if (updater->status() == AlpharinoUpdateStatus::UpdateAvailable)
+        {
+            updater->applyUpdate();
+            return;
+        }
+        updater->checkForUpdates(true);
     });
 
     auto updateButton = [&button, relayout] {
-        auto *updater = getMoltorinoUpdater();
+        auto *updater = getAlpharinoUpdater();
         const bool shouldShow = updater->shouldShowUpdateButton();
         const bool visibilityChanged = button.isHidden() == shouldShow;
         button.setVisible(shouldShow);
@@ -33,7 +39,7 @@ void initMoltorinoUpdateButton(PixmapButton &button,
     };
 
     updateButton();
-    signalHolder.managedConnect(getMoltorinoUpdater()->stateChanged,
+    signalHolder.managedConnect(getAlpharinoUpdater()->stateChanged,
                                 [updateButton] {
                                     updateButton();
                                 });

@@ -1,5 +1,7 @@
 #include "providers/moltorino/MoltorinoUpdater.hpp"
 
+#include "providers/alpharino/AlpharinoUpdater.hpp"
+
 #include "Application.hpp"
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
@@ -245,15 +247,7 @@ void MoltorinoUpdater::init(bool automaticUpdatesEnabled)
 
 void MoltorinoUpdater::checkForUpdates(bool userInitiated)
 {
-    if (this->quitCoordinated_ || isAppAboutToQuit())
-    {
-        return;
-    }
-    if (userInitiated)
-    {
-        QDesktopServices::openUrl(QUrl(
-            QStringLiteral("https://github.com/AlphaEid3/Alpharino/releases")));
-    }
+    getAlpharinoUpdater()->checkForUpdates(userInitiated);
 }
 
 void MoltorinoUpdater::retry()

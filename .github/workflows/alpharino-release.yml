@@ -1,0 +1,179 @@
+# SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
+# SPDX-License-Identifier: MIT
+---
+name: Alpharino release
+
+on:
+  push:
+    tags:
+      - "alpharino-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version YYYY.MM.DD.N"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: alpharino-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  C2_ENABLE_LTO: "OFF"
+  CHATTERINO_REQUIRE_CLEAN_GIT: On
+  CONAN_VERSION: 2.28.1
+
+jobs:
+  release:
+    name: "Build and publish Windows portable"
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Release version
+        id: version
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($ver) -and $env:GITHUB_REF_NAME -like "alpharino-v*") {
+            $ver = $env:GITHUB_REF_NAME.Substring("alpharino-v".Length)
+          }
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            $ver = (Get-Date).ToUniversalTime().ToString("yyyy.MM.dd") + ".1"
+          }
+          if ($ver -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+            Write-Host "Version must look like 2026.12.15.1, got $ver"
+            exit 1
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Alpharino version $ver"
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4.3.1
+        with:
+          cache: true
+          cache-key-prefix: ${{ runner.os }}-QtCache-6.9.3-v3
+          modules: qtimageformats
+          version: "6.9.3"
+
+      - name: Enable Developer Command Prompt (Windows)
+        uses: Chatterino/msvc-dev-cmd@v2.0.5
+        with:
+          arch: x64
+
+      - name: Cache conan packages (Windows)
+        uses: actions/cache@v5
+        with:
+          key: ${{ runner.os }}-${{ runner.arch }}-conan-user-${{ hashFiles('**/conanfile.py') }}-QT6
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-conan-user-
+          path: ~/.conan2/
+
+      - name: Setup Python (Windows)
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install and Setup Conan (Windows)
+        shell: bash
+        run: |
+          pip install conan==${{env.CONAN_VERSION}}
+          conan --version
+          conan profile detect -f
+
+      - name: Install dependencies (Windows)
+        shell: bash
+        run: |
+          mkdir -p "${HOME}/.conan2/extensions/hooks"
+          cp .github/conan/hooks/hook_libwebm_msvc.py \
+              "${HOME}/.conan2/extensions/hooks/"
+          mkdir build
+          cd build
+          conan install .. \
+              -s build_type=RelWithDebInfo \
+              -c tools.cmake.cmaketoolchain:generator="Ninja" \
+              -b missing \
+              -c tools.build:jobs=4 \
+              --output-folder=. \
+              -o with_openssl3=True
+          conan cache clean --source --build --download "*"
+
+      - name: Build (Windows)
+        shell: pwsh
+        run: |
+          cd build
+          cmake `
+              -G Ninja `
+              -DCMAKE_BUILD_TYPE=RelWithDebInfo `
+              -DCMAKE_TOOLCHAIN_FILE="conan_toolchain.cmake" `
+              -DUSE_PRECOMPILED_HEADERS=OFF `
+              -DBUILD_WITH_CRASHPAD=Off `
+              -DCHATTERINO_LTO="$Env:C2_ENABLE_LTO" `
+              -DFORCE_JSON_GENERATION=Off `
+              -DSKIP_JSON_GENERATION=Off `
+              -DCHATTERINO_NIGHTLY_BUILD=Off `
+              -DCHATTERINO_SPELLCHECK=On `
+              -DMOLTORINO_VELOPACK=Off `
+              -DALPHARINO_VERSION="${{ steps.version.outputs.version }}" `
+              ..
+          cmake --build . --parallel 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Prepare build dir (windows)
+        working-directory: build
+        shell: pwsh
+        run: |
+          windeployqt bin/Alpharino.exe --release --no-compiler-runtime --no-translations --no-opengl-sw --dir Alpharino/ --force-openssl
+          Copy-Item bin/Alpharino.exe Alpharino/
+          $sqlDrivers = Join-Path Alpharino "sqldrivers"
+          if (Test-Path $sqlDrivers) {
+            Get-ChildItem $sqlDrivers -File | Where-Object { $_.BaseName -ne "qsqlite" } | ForEach-Object {
+              Write-Host "Removing unused SQL driver $($_.Name)"
+              Remove-Item $_.FullName
+            }
+          }
+          if (Test-Path bin/licenses) { Copy-Item -Recurse bin/licenses Alpharino/ }
+          if (Test-Path bin/support) { Copy-Item -Recurse bin/support Alpharino/ }
+          ..\.CI\stage-runtime-dlls.ps1 -BuildBin bin -InstallDir Alpharino
+          ..\.CI\deploy-crt.ps1 Alpharino -Architecture x64
+
+      - name: Verify Windows package
+        working-directory: build
+        shell: pwsh
+        run: |
+          ..\.CI\verify-windows-package.ps1 -InstallDir Alpharino
+
+      - name: Package (windows)
+        working-directory: build
+        shell: pwsh
+        run: |
+          7z a alpharino-windows-x64-portable.zip Alpharino/
+          $hash = (Get-FileHash alpharino-windows-x64-portable.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  alpharino-windows-x64-portable.zip" | Set-Content -Encoding ascii alpharino-windows-x64-portable.zip.sha256
+          Write-Host "SHA-256 $hash"
+
+      - name: Publish GitHub release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        working-directory: build
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $tag = "alpharino-v$ver"
+          @"
+          Alpharino $ver portable build for Windows.
+
+          The zip is the full Alpharino folder (the executable, Qt libraries, and plugins). Its SHA-256 is in the .sha256 file.
+          "@ | Set-Content -Encoding utf8 notes.md
+          gh release create $tag `
+            --title "Alpharino $ver" `
+            --notes-file notes.md `
+            alpharino-windows-x64-portable.zip `
+            alpharino-windows-x64-portable.zip.sha256

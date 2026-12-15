@@ -61,6 +61,7 @@
 #include "providers/moltorino/MoltorinoDailyMessage.hpp"
 #include "providers/moltorino/MoltorinoPresence.hpp"
 #include "providers/moltorino/MoltorinoSupporterBadges.hpp"
+#include "providers/alpharino/AlpharinoUpdater.hpp"
 #include "providers/moltorino/MoltorinoUpdater.hpp"
 #include "providers/repetitions/RepeatedMessageDetector.hpp"
 #include "providers/seventv/SeventvBadges.hpp"
@@ -449,6 +450,10 @@ int Application::run()
     QTimer::singleShot(2500, qApp, [] {
         getMoltorinoPresence()->startHeartbeat();
     });
+    if (!this->args_.isFramelessEmbed)
+    {
+        getAlpharinoUpdater()->init();
+    }
     QTimer::singleShot(STARTUP_MEMORY_RELIEF_DELAY_MS, qApp, [] {
         requestMemoryPressureRelief();
     });

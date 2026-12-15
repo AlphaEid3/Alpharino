@@ -344,7 +344,10 @@ void Updates::installUpdates()
 
 void Updates::checkForUpdates()
 {
-#if !defined(CHATTERINO_DISABLE_UPDATER) && !defined(MOLTORINO_VELOPACK_ENABLED)
+    // Alpharino publishes its own portable builds. Never query the Chatterino
+    // or 7TV update feed.
+    return;
+#if 0 && !defined(CHATTERINO_DISABLE_UPDATER) && !defined(MOLTORINO_VELOPACK_ENABLED)
     auto version = Version::instance();
 
     if (!version.isSupportedOS())

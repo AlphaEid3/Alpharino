@@ -929,6 +929,8 @@ public:
 
     /// Misc
     BoolSetting betaUpdates = {"/misc/beta", false};
+    BoolSetting alpharinoAutomaticUpdates = {
+        "/misc/alpharinoAutomaticUpdates", true};
 #ifdef Q_OS_LINUX
     BoolSetting useKeyring = {"/misc/useKeyring", true};
 #endif

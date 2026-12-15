@@ -9,6 +9,7 @@
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "controllers/recording/ChatRecordingController.hpp"
+#include "providers/alpharino/AlpharinoUpdater.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "singletons/Resources.hpp"
@@ -45,12 +46,17 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
+#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QLabel>
 #include <QMenuBar>
 #include <QObject>
 #include <QPalette>
+#include <QPushButton>
 #include <QStandardItemModel>
+#include <QTimer>
 #include <QVBoxLayout>
+#include <QWidget>
 
 namespace chatterino {
 
@@ -238,6 +244,7 @@ void Window::addLayout()
 {
     auto *layout = new QVBoxLayout();
 
+    this->addUpdateNotice(layout);
     layout->addWidget(this->notebook_);
     this->getLayoutContainer()->setLayout(layout);
 
@@ -814,6 +821,12 @@ void Window::addMenuBar()
         QDesktopServices::openUrl(QUrl(LINK_CHATTERINO_WIKI.toString()));
     });
 
+    QAction *checkUpdates =
+        helpMenu->addAction(QString("Check for Alpharino updates"));
+    connect(checkUpdates, &QAction::triggered, this, [] {
+        getAlpharinoUpdater()->checkForUpdates(true);
+    });
+
     QAction *helpGithub = helpMenu->addAction(QString("Alpharino on GitHub"));
     connect(helpGithub, &QAction::triggered, this, []() {
         QDesktopServices::openUrl(
@@ -829,6 +842,75 @@ void Window::addMenuBar()
     connect(helpDiscord, &QAction::triggered, this, []() {
         QDesktopServices::openUrl(QUrl(LINK_CHATTERINO_DISCORD.toString()));
     });
+}
+
+void Window::addUpdateNotice(QLayout *layout)
+{
+    this->updateNotice_ = new QWidget(this->getLayoutContainer());
+    auto *row = new QHBoxLayout(this->updateNotice_);
+    row->setContentsMargins(8, 4, 8, 4);
+    row->setSpacing(8);
+
+    this->updateNoticeLabel_ = new QLabel(this->updateNotice_);
+    this->updateNowButton_ =
+        new QPushButton(QStringLiteral("Update now"), this->updateNotice_);
+    this->updateNotesLabel_ = new QLabel(this->updateNotice_);
+    this->updateNotesLabel_->setTextFormat(Qt::RichText);
+    this->updateNotesLabel_->setOpenExternalLinks(true);
+    this->updateNotesLabel_->setTextInteractionFlags(Qt::TextBrowserInteraction);
+
+    row->addWidget(this->updateNoticeLabel_, 1);
+    row->addWidget(this->updateNowButton_);
+    row->addWidget(this->updateNotesLabel_);
+    this->updateNotice_->setAutoFillBackground(true);
+    this->updateNotice_->hide();
+    layout->addWidget(this->updateNotice_);
+
+    QObject::connect(this->updateNowButton_, &QPushButton::clicked, this, [] {
+        getAlpharinoUpdater()->applyUpdate();
+    });
+    this->signalHolder_.managedConnect(getAlpharinoUpdater()->stateChanged,
+                                       [this] {
+                                           this->refreshUpdateNotice();
+                                       });
+}
+
+void Window::refreshUpdateNotice()
+{
+    if (this->updateNotice_ == nullptr)
+    {
+        return;
+    }
+    auto *updater = getAlpharinoUpdater();
+    const bool show = updater->shouldShowNotice();
+    this->updateNoticeLabel_->setText(updater->statusText());
+    const bool canApply =
+        updater->status() == AlpharinoUpdateStatus::UpdateAvailable;
+    this->updateNowButton_->setVisible(canApply);
+    const auto notes = updater->releaseNotesUrl();
+    if (notes.isEmpty())
+    {
+        this->updateNotesLabel_->clear();
+        this->updateNotesLabel_->hide();
+    }
+    else
+    {
+        this->updateNotesLabel_->setText(
+            QStringLiteral("<a href=\"%1\">Release notes</a>")
+                .arg(notes.toHtmlEscaped()));
+        this->updateNotesLabel_->setVisible(show);
+    }
+    this->updateNotice_->setVisible(show);
+    if (updater->status() == AlpharinoUpdateStatus::UpToDate)
+    {
+        QTimer::singleShot(6000, this, [this] {
+            if (getAlpharinoUpdater()->status() ==
+                AlpharinoUpdateStatus::UpToDate)
+            {
+                this->updateNotice_->hide();
+            }
+        });
+    }
 }
 
 void Window::onAccountSelected()
