@@ -270,7 +270,8 @@ QString AlpharinoUpdater::currentVersion() const
 
 QString AlpharinoUpdater::feedUrl() const
 {
-    const auto overrideUrl = qEnvironmentVariable("ALPHARINO_UPDATE_URL").trimmed();
+    const auto overrideUrl =
+        qEnvironmentVariable("ALPHARINO_UPDATE_URL").trimmed();
     if (!overrideUrl.isEmpty())
     {
         return overrideUrl;
@@ -362,8 +363,9 @@ void AlpharinoUpdater::checkForUpdates(bool userInitiated)
     this->announce_ = userInitiated;
     const int generation = ++this->generation_;
     this->setStatus(AlpharinoUpdateStatus::Checking,
-                    userInitiated ? QStringLiteral("Checking for Alpharino updates…")
-                                  : QString{});
+                    userInitiated
+                        ? QStringLiteral("Checking for Alpharino updates…")
+                        : QString{});
 
     const auto url = this->feedUrl();
     this->fetchText(
@@ -405,9 +407,9 @@ void AlpharinoUpdater::checkForUpdates(bool userInitiated)
             this->latestVersion_ = release.version;
             this->releaseNotesUrl_ = release.notesUrl;
             this->announce_ = true;
-            this->setStatus(
-                AlpharinoUpdateStatus::UpdateAvailable,
-                QStringLiteral("Alpharino %1 is available.").arg(release.version));
+            this->setStatus(AlpharinoUpdateStatus::UpdateAvailable,
+                            QStringLiteral("Alpharino %1 is available.")
+                                .arg(release.version));
         },
         [this, generation, userInitiated](const QString &error) {
             if (generation != this->generation_)
@@ -447,9 +449,8 @@ bool AlpharinoUpdater::parseRelease(const QByteArray &body, Release &release,
     }
     const bool allowDraft =
         !qEnvironmentVariable("ALPHARINO_UPDATE_URL").trimmed().isEmpty();
-    if (!allowDraft &&
-        (object.value(QStringLiteral("draft")).toBool() ||
-         object.value(QStringLiteral("prerelease")).toBool()))
+    if (!allowDraft && (object.value(QStringLiteral("draft")).toBool() ||
+                        object.value(QStringLiteral("prerelease")).toBool()))
     {
         error = QStringLiteral("The latest Alpharino release is not public.");
         return false;
@@ -475,8 +476,8 @@ bool AlpharinoUpdater::parseRelease(const QByteArray &body, Release &release,
                          Qt::CaseInsensitive) == 0)
         {
             release.zipUrl = download;
-            const auto digest =
-                normalizeSha256(asset.value(QStringLiteral("digest")).toString());
+            const auto digest = normalizeSha256(
+                asset.value(QStringLiteral("digest")).toString());
             if (isSha256Hex(digest))
             {
                 release.sha256 = digest;
@@ -496,8 +497,7 @@ bool AlpharinoUpdater::parseRelease(const QByteArray &body, Release &release,
     }
     if (release.version.isEmpty() || release.zipUrl.isEmpty())
     {
-        error = QStringLiteral(
-            "The Alpharino release has no portable zip.");
+        error = QStringLiteral("The Alpharino release has no portable zip.");
         return false;
     }
     if (release.sha256.isEmpty() && release.sha256Url.isEmpty())
@@ -549,16 +549,15 @@ void AlpharinoUpdater::fetchText(
         reply->abort();
     });
     timer->start(60 * 1000);
-    QObject::connect(reply, &QNetworkReply::finished, this,
-                     [reply, ok, fail] {
-                         reply->deleteLater();
-                         if (reply->error() != QNetworkReply::NoError)
-                         {
-                             fail(reply->errorString());
-                             return;
-                         }
-                         ok(QString::fromUtf8(reply->readAll()));
-                     });
+    QObject::connect(reply, &QNetworkReply::finished, this, [reply, ok, fail] {
+        reply->deleteLater();
+        if (reply->error() != QNetworkReply::NoError)
+        {
+            fail(reply->errorString());
+            return;
+        }
+        ok(QString::fromUtf8(reply->readAll()));
+    });
 }
 
 void AlpharinoUpdater::applyUpdate()
@@ -586,9 +585,10 @@ void AlpharinoUpdater::applyUpdate()
             next.sha256 = normalizeSha256(text);
             if (!isSha256Hex(next.sha256))
             {
-                this->setStatus(AlpharinoUpdateStatus::Error,
-                                QStringLiteral(
-                                    "The Alpharino SHA-256 file was not valid."));
+                this->setStatus(
+                    AlpharinoUpdateStatus::Error,
+                    QStringLiteral(
+                        "The Alpharino SHA-256 file was not valid."));
                 return;
             }
             this->pending_ = next;
@@ -605,38 +605,38 @@ void AlpharinoUpdater::applyUpdate()
 
 void AlpharinoUpdater::downloadZip(const Release &release, int generation)
 {
-    this->setStatus(AlpharinoUpdateStatus::Downloading,
-                    QStringLiteral("Downloading Alpharino %1…")
-                        .arg(release.version));
+    this->setStatus(
+        AlpharinoUpdateStatus::Downloading,
+        QStringLiteral("Downloading Alpharino %1…").arg(release.version));
     const auto zipPath =
         QDir(workDirectory())
             .filePath(QStringLiteral("alpharino-windows-x64-portable.zip"));
     const auto expected = release.sha256;
     auto finish = [this, generation, zipPath, expected](bool ok,
                                                         const QString &error) {
-            if (generation != this->generation_)
-            {
-                return;
-            }
-            if (!ok)
-            {
-                QFile::remove(zipPath);
-                this->setStatus(AlpharinoUpdateStatus::Error, error);
-                return;
-            }
-            QString launchError;
-            if (!this->launchHelper(zipPath, launchError))
-            {
-                this->setStatus(AlpharinoUpdateStatus::Error, launchError);
-                return;
-            }
-            this->setStatus(AlpharinoUpdateStatus::Applying,
-                            QStringLiteral(
-                                "Restarting to finish the Alpharino update…"));
-            QTimer::singleShot(200, this, [] {
-                requestApplicationQuit();
-            });
-        };
+        if (generation != this->generation_)
+        {
+            return;
+        }
+        if (!ok)
+        {
+            QFile::remove(zipPath);
+            this->setStatus(AlpharinoUpdateStatus::Error, error);
+            return;
+        }
+        QString launchError;
+        if (!this->launchHelper(zipPath, launchError))
+        {
+            this->setStatus(AlpharinoUpdateStatus::Error, launchError);
+            return;
+        }
+        this->setStatus(
+            AlpharinoUpdateStatus::Applying,
+            QStringLiteral("Restarting to finish the Alpharino update…"));
+        QTimer::singleShot(200, this, [] {
+            requestApplicationQuit();
+        });
+    };
 
     if (isLocalUrl(release.zipUrl))
     {
@@ -662,8 +662,8 @@ void AlpharinoUpdater::downloadZip(const Release &release, int generation)
         const auto actual = QString::fromLatin1(hash.result().toHex());
         if (actual.compare(expected, Qt::CaseInsensitive) != 0)
         {
-            finish(false, QStringLiteral(
-                              "The download did not match its SHA-256."));
+            finish(false,
+                   QStringLiteral("The download did not match its SHA-256."));
             return;
         }
         QTimer::singleShot(0, this, [finish] {

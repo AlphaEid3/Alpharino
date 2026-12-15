@@ -164,7 +164,8 @@ QVector<Event> eventsFromJson(const QByteArray &data)
         return {};
     }
     QVector<Event> events;
-    for (const auto &value : document.object().value(QStringLiteral("events")).toArray())
+    for (const auto &value :
+         document.object().value(QStringLiteral("events")).toArray())
     {
         if (!value.isObject())
         {
@@ -173,11 +174,13 @@ QVector<Event> eventsFromJson(const QByteArray &data)
         const auto object = value.toObject();
         Event event;
         event.userId = object.value(QStringLiteral("userId")).toString();
-        event.login = cleanLogin(object.value(QStringLiteral("login")).toString());
+        event.login =
+            cleanLogin(object.value(QStringLiteral("login")).toString());
         event.channelId = object.value(QStringLiteral("channelId")).toString();
         event.channel =
             cleanLogin(object.value(QStringLiteral("channel")).toString());
-        event.kind = kindFromText(object.value(QStringLiteral("kind")).toString());
+        event.kind =
+            kindFromText(object.value(QStringLiteral("kind")).toString());
         event.at = QDateTime::fromString(
             object.value(QStringLiteral("at")).toString(), Qt::ISODateWithMs);
         if (!event.at.isValid())
@@ -185,10 +188,12 @@ QVector<Event> eventsFromJson(const QByteArray &data)
             event.at = QDateTime::fromString(
                 object.value(QStringLiteral("at")).toString(), Qt::ISODate);
         }
-        event.durationSeconds = object.value(QStringLiteral("duration")).toInt(-1);
+        event.durationSeconds =
+            object.value(QStringLiteral("duration")).toInt(-1);
         event.reason = object.value(QStringLiteral("reason")).toString();
         event.source = object.value(QStringLiteral("source")).toString();
-        if (event.login.isEmpty() || event.channel.isEmpty() || !event.at.isValid())
+        if (event.login.isEmpty() || event.channel.isEmpty() ||
+            !event.at.isValid())
         {
             continue;
         }
@@ -267,8 +272,8 @@ std::optional<Event> eventFromNotice(const QString &msgId, const QString &text,
         if (const auto index = lowered.indexOf(older); index > 0)
         {
             event.login = cleanLogin(body.left(index));
-            event.durationSeconds =
-                parseDurationSeconds(QStringView(body).mid(index + older.size()));
+            event.durationSeconds = parseDurationSeconds(
+                QStringView(body).mid(index + older.size()));
         }
         else if (lowered.startsWith(newer))
         {
@@ -328,8 +333,8 @@ QStringList moderationHistorySelfCheck()
     const auto fail = [&](const QString &message) {
         failures.push_back(message);
     };
-    const auto at = QDateTime::fromString(QStringLiteral("2026-12-01T12:00:00Z"),
-                                          Qt::ISODate);
+    const auto at = QDateTime::fromString(
+        QStringLiteral("2026-12-01T12:00:00Z"), Qt::ISODate);
 
     {
         const auto timeout = eventFromNotice(

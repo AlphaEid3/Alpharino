@@ -21,8 +21,6 @@
 #include "util/Helpers.hpp"
 #include "util/PostToThread.hpp"
 
-#include <atomic>
-
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -34,6 +32,7 @@
 #include <QTimer>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <utility>
 
@@ -406,8 +405,9 @@ void SeventvEmotes::loadChannelEmotes(
                     [json] {
                         ParsedSeventvChannel parsed;
                         const auto emoteSet = json["emote_set"].toObject();
-                        parsed.emotes = parseEmotes(emoteSet["emotes"].toArray(),
-                                                    SeventvEmoteSetKind::Channel);
+                        parsed.emotes =
+                            parseEmotes(emoteSet["emotes"].toArray(),
+                                        SeventvEmoteSetKind::Channel);
                         parsed.emoteSetID = emoteSet["id"].toString();
                         const auto user = json["user"].toObject();
                         parsed.userID = user["id"].toString();
@@ -535,8 +535,9 @@ void SeventvEmotes::loadKickChannelEmotes(
                     [json] {
                         ParsedSeventvChannel parsed;
                         const auto emoteSet = json["emote_set"].toObject();
-                        parsed.emotes = parseEmotes(emoteSet["emotes"].toArray(),
-                                                    SeventvEmoteSetKind::Channel);
+                        parsed.emotes =
+                            parseEmotes(emoteSet["emotes"].toArray(),
+                                        SeventvEmoteSetKind::Channel);
                         parsed.emoteSetID = emoteSet["id"].toString();
                         const auto user = json["user"].toObject();
                         parsed.userID = user["id"].toString();

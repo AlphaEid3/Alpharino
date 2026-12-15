@@ -473,10 +473,9 @@ struct TikTokLoginView::Impl {
         if (this->closed)
             return;
         const bool contextTimedOut =
-            this->connecting &&
-            (this->contextWait.elapsed() > 60000 ||
-             (this->loginErrorSince.isValid() &&
-              this->loginErrorSince.elapsed() > 20000));
+            this->connecting && (this->contextWait.elapsed() > 60000 ||
+                                 (this->loginErrorSince.isValid() &&
+                                  this->loginErrorSince.elapsed() > 20000));
         if (contextTimedOut || this->sessionAge.elapsed() > 600000 ||
             (!this->ready && this->sessionAge.elapsed() > 45000) ||
             (this->checking && this->requestAge.elapsed() > 20000))
@@ -566,10 +565,12 @@ struct TikTokLoginView::Impl {
                     const auto &value = cookie.value();
                     if (cookie.name() == "msToken" && !value.isEmpty() &&
                         value.size() <= 8192 &&
-                        std::all_of(value.begin(), value.end(), [](char c) {
-                            const auto b = static_cast<unsigned char>(c);
-                            return b >= 33 && b <= 126;
-                        }) &&
+                        std::all_of(value.begin(), value.end(),
+                                    [](char c) {
+                                        const auto b =
+                                            static_cast<unsigned char>(c);
+                                        return b >= 33 && b <= 126;
+                                    }) &&
                         (cookie.domain() == u"tiktok.com" ||
                          cookie.domain().endsWith(u".tiktok.com")) &&
                         (cookie.isSessionCookie() ||
@@ -622,19 +623,14 @@ struct TikTokLoginView::Impl {
                 QString lastError;
                 for (const auto &candidate : candidates)
                 {
-                    TikTokLoginExport attempt{userAgent,
-                                              cookies,
-                                              context,
-                                              storage,
-                                              candidate.gnarly,
-                                              candidate.dynosaur,
-                                              candidate.msToken};
-                    TikTokSession session{attempt.userAgent,
-                                          attempt.cookies,
-                                          attempt.context,
-                                          attempt.ticketGuardStorage,
-                                          attempt.msToken,
-                                          9};
+                    TikTokLoginExport attempt{
+                        userAgent,        cookies,          context,
+                        storage,          candidate.gnarly, candidate.dynosaur,
+                        candidate.msToken};
+                    TikTokSession session{
+                        attempt.userAgent, attempt.cookies,
+                        attempt.context,   attempt.ticketGuardStorage,
+                        attempt.msToken,   9};
                     session.context.insert(u"signingGnarly"_s, attempt.gnarly);
                     session.context.insert(u"signingDynosaur"_s,
                                            attempt.dynosaur);

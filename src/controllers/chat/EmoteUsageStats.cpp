@@ -95,8 +95,7 @@ bool isOwnMessage(const Message &message)
     {
         return false;
     }
-    const auto &userId =
-        app->getAccounts()->twitch.getCurrent()->getUserId();
+    const auto &userId = app->getAccounts()->twitch.getCurrent()->getUserId();
     return !userId.isEmpty() && message.userID == userId;
 }
 
@@ -124,8 +123,7 @@ void collect(const MessageElement *element, std::vector<Key> &out)
 
     if (kind == LayeredEmoteElement::TYPE)
     {
-        const auto *layered =
-            static_cast<const LayeredEmoteElement *>(element);
+        const auto *layered = static_cast<const LayeredEmoteElement *>(element);
         for (const auto &layer : layered->getEmotes())
         {
             if (layer.ptr == nullptr || layer.ptr->name.string.isEmpty())

@@ -765,8 +765,8 @@ std::vector<SavedUser> parseLocalNameBytes(const QByteArray &bytes)
     }
 
     const auto array = document.object().value(u"users"_s).toArray();
-    users.reserve(static_cast<size_t>(
-        std::min<int>(array.size(), kMaxLocalNames * 2)));
+    users.reserve(
+        static_cast<size_t>(std::min<int>(array.size(), kMaxLocalNames * 2)));
     int plainKept = 0;
     for (const auto &value : array)
     {
@@ -917,10 +917,10 @@ int trimLocalNamesLocked()
 void installLocalNamesLocked(std::vector<SavedUser> users)
 {
     auto &names = localNameState();
-    std::stable_partition(
-        users.begin(), users.end(), [](const SavedUser &user) {
-            return !user.previous.empty();
-        });
+    std::stable_partition(users.begin(), users.end(),
+                          [](const SavedUser &user) {
+                              return !user.previous.empty();
+                          });
 
     bool dropped = false;
     for (auto &user : users)
@@ -1039,8 +1039,7 @@ void flushLocalNames()
         epoch = ++localNameEpoch();
     }
 
-    auto shared =
-        std::make_shared<std::vector<SavedUser>>(std::move(users));
+    auto shared = std::make_shared<std::vector<SavedUser>>(std::move(users));
     QThreadPool::globalInstance()->start([path, shared, epoch] {
         const auto bytes = localNamesToJson(*shared);
         std::lock_guard writeLock(localNameWriteMutex());
@@ -1147,8 +1146,8 @@ void noteTwitchIdentity(const QString &userId, const QString &login,
     touchLocalNameLocked(*it);
     const bool loginChanged =
         it->login.compare(normalized, Qt::CaseInsensitive) != 0;
-    const bool displayChanged = !display.isEmpty() && !it->display.isEmpty() &&
-                                it->display != display;
+    const bool displayChanged =
+        !display.isEmpty() && !it->display.isEmpty() && it->display != display;
     if (!loginChanged && !displayChanged)
     {
         if (it->display.isEmpty() && !display.isEmpty())

@@ -12,8 +12,8 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QSaveFile>
-#include <QTimer>
 #include <QtConcurrent>
+#include <QTimer>
 
 #include <algorithm>
 #include <atomic>
@@ -70,8 +70,8 @@ public:
                     this->insertLocked(std::move(event), loaded) || changed;
             }
             this->pending_.clear();
-            auto pruned = pruneEvents(std::move(loaded),
-                                      QDateTime::currentDateTimeUtc());
+            auto pruned =
+                pruneEvents(std::move(loaded), QDateTime::currentDateTimeUtc());
             changed = changed || pruned.size() != fromFile;
             this->events_ = std::move(pruned);
             this->ready_ = true;
@@ -93,7 +93,8 @@ public:
         event.channel = event.channel.trimmed().toLower();
         event.reason = event.reason.trimmed();
         event.reason.truncate(200);
-        if (event.login.isEmpty() || event.channel.isEmpty() || !event.at.isValid())
+        if (event.login.isEmpty() || event.channel.isEmpty() ||
+            !event.at.isValid())
         {
             return;
         }
@@ -110,9 +111,8 @@ public:
             }
             if (this->insertLocked(std::move(event), this->events_))
             {
-                this->events_ =
-                    pruneEvents(std::move(this->events_),
-                                QDateTime::currentDateTimeUtc());
+                this->events_ = pruneEvents(std::move(this->events_),
+                                            QDateTime::currentDateTimeUtc());
                 schedule = true;
             }
         }
@@ -129,12 +129,11 @@ public:
         QVector<Event> matches;
         for (const auto &event : this->events_)
         {
-            const bool idMatch =
-                !userId.isEmpty() && !event.userId.isEmpty() &&
-                event.userId == userId;
-            const bool loginMatch = !normalized.isEmpty() &&
-                                    event.login.compare(normalized,
-                                                        Qt::CaseInsensitive) == 0;
+            const bool idMatch = !userId.isEmpty() && !event.userId.isEmpty() &&
+                                 event.userId == userId;
+            const bool loginMatch =
+                !normalized.isEmpty() &&
+                event.login.compare(normalized, Qt::CaseInsensitive) == 0;
             if (!idMatch && !loginMatch)
             {
                 continue;
@@ -253,18 +252,18 @@ private:
         {
             return;
         }
-        std::ignore = QtConcurrent::run([bytes = std::move(bytes),
-                                         filePath = std::move(filePath)] {
-            QSaveFile file(filePath);
-            if (!file.open(QIODevice::WriteOnly))
-            {
-                return;
-            }
-            if (file.write(bytes) != bytes.size() || !file.commit())
-            {
-                file.cancelWriting();
-            }
-        });
+        std::ignore = QtConcurrent::run(
+            [bytes = std::move(bytes), filePath = std::move(filePath)] {
+                QSaveFile file(filePath);
+                if (!file.open(QIODevice::WriteOnly))
+                {
+                    return;
+                }
+                if (file.write(bytes) != bytes.size() || !file.commit())
+                {
+                    file.cancelWriting();
+                }
+            });
     }
 
     mutable QMutex mutex_;

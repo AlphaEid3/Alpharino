@@ -19,10 +19,10 @@
 #    ifndef WIN32_LEAN_AND_MEAN
 #        define WIN32_LEAN_AND_MEAN
 #    endif
-#    include <windows.h>
 #    include <dbghelp.h>
 #    include <psapi.h>
 #    include <share.h>
+#    include <windows.h>
 #endif
 
 namespace chatterino {
@@ -114,8 +114,7 @@ bool captureStack(void **frames, int &count)
         return false;
     }
 
-    struct Resume
-    {
+    struct Resume {
         HANDLE thread;
         ~Resume()
         {
@@ -260,8 +259,7 @@ void logSample(FILE *file, int64_t &lastCpu, int64_t &lastWall)
 
     FILETIME created{}, exited{}, kernel{}, user{};
     int64_t cpu = lastCpu;
-    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel,
-                        &user))
+    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
     {
         cpu = fileTime100ns(kernel) + fileTime100ns(user);
     }
@@ -272,19 +270,20 @@ void logSample(FILE *file, int64_t &lastCpu, int64_t &lastWall)
     if (wallDelta > 0 && cpu >= lastCpu)
     {
         // 100ns units -> percent of one core.
-        cpuPct = static_cast<double>(cpu - lastCpu) / static_cast<double>(wallDelta) /
-                 100.0;
+        cpuPct = static_cast<double>(cpu - lastCpu) /
+                 static_cast<double>(wallDelta) / 100.0;
     }
     lastCpu = cpu;
     lastWall = wall;
 
     char line[160];
-    std::snprintf(line, sizeof(line),
-                  "sample ws_mb=%.1f private_mb=%.1f cpu_one_core_pct=%.1f period_ms=%lld",
-                  static_cast<double>(workingSet) / (1024.0 * 1024.0),
-                  static_cast<double>(memory.PagefileUsage) / (1024.0 * 1024.0),
-                  cpuPct,
-                  static_cast<long long>(gTimerPeriodMs.load(std::memory_order_relaxed)));
+    std::snprintf(
+        line, sizeof(line),
+        "sample ws_mb=%.1f private_mb=%.1f cpu_one_core_pct=%.1f "
+        "period_ms=%lld",
+        static_cast<double>(workingSet) / (1024.0 * 1024.0),
+        static_cast<double>(memory.PagefileUsage) / (1024.0 * 1024.0), cpuPct,
+        static_cast<long long>(gTimerPeriodMs.load(std::memory_order_relaxed)));
     writeLine(file, line);
 }
 
@@ -314,8 +313,7 @@ void watchdogMain()
     void *frames[kMaxFrames]{};
 
     FILETIME created{}, exited{}, kernel{}, user{};
-    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel,
-                        &user))
+    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
     {
         lastCpu = fileTime100ns(kernel) + fileTime100ns(user);
     }
@@ -369,11 +367,10 @@ void watchdogMain()
             char line[96];
             const auto endPeriod = std::max<int64_t>(
                 gTimerPeriodMs.load(std::memory_order_relaxed), kHeartbeatMs);
-            std::snprintf(line, sizeof(line),
-                          "stall-end ms=%lld extra_ms=%lld",
+            std::snprintf(line, sizeof(line), "stall-end ms=%lld extra_ms=%lld",
                           static_cast<long long>(duration),
-                          static_cast<long long>(std::max<int64_t>(
-                              duration - endPeriod, 0)));
+                          static_cast<long long>(
+                              std::max<int64_t>(duration - endPeriod, 0)));
             writeLine(file, line);
             inStall = false;
             peak = 0;
@@ -405,8 +402,8 @@ void startGuiStallMonitor()
 
     if (env == "1")
     {
-        const QString path =
-            QCoreApplication::applicationDirPath() + QStringLiteral("/gui-stall.log");
+        const QString path = QCoreApplication::applicationDirPath() +
+                             QStringLiteral("/gui-stall.log");
         gLogPath = path.toStdWString();
     }
     else
@@ -454,8 +451,8 @@ void startGuiStallMonitor()
     });
     timer->start();
 
-    QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
-                     [] {
+    QObject::connect(QCoreApplication::instance(),
+                     &QCoreApplication::aboutToQuit, [] {
                          gStop.store(true, std::memory_order_relaxed);
                      });
 #else

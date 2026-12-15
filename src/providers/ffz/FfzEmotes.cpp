@@ -17,9 +17,9 @@
 #include "util/ComputeOnWorker.hpp"
 #include "util/Helpers.hpp"
 
-#include <atomic>
 #include <QJsonDocument>
 
+#include <atomic>
 #include <limits>
 
 namespace {
@@ -309,8 +309,7 @@ void FfzEmotes::loadEmotes()
     const auto epoch = ++this->loadEpoch_;
     auto networkApplied = std::make_shared<std::atomic<bool>>(false);
     readProviderEmotesCache(
-        "global", "frankerfacez",
-        [this, epoch, networkApplied](auto jsonDoc) {
+        "global", "frankerfacez", [this, epoch, networkApplied](auto jsonDoc) {
             auto parsedSet = parseGlobalEmotes(jsonDoc.object());
             auto map = std::make_shared<const EmoteMap>(std::move(parsedSet));
             runInGuiThread([this, epoch, networkApplied, map] {

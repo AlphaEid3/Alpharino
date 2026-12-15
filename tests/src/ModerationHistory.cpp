@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "providers/twitch/ModerationHistory.hpp"
+
 #include "Test.hpp"
 
 using namespace chatterino;

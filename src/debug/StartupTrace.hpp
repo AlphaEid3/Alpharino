@@ -35,8 +35,8 @@ inline void noteStartupEvent(const QString &event)
     {
         return;
     }
-    const auto line =
-        QString::number(timer.elapsed()) + QLatin1Char(' ') + event + QLatin1Char('\n');
+    const auto line = QString::number(timer.elapsed()) + QLatin1Char(' ') +
+                      event + QLatin1Char('\n');
     file.write(line.toUtf8());
 }
 

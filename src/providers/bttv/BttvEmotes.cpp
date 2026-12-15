@@ -18,14 +18,13 @@
 #include "util/ComputeOnWorker.hpp"
 #include "util/Helpers.hpp"
 
-#include <atomic>
-
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QStringLiteral>
 #include <QThread>
 
+#include <atomic>
 #include <tuple>
 
 namespace {
@@ -366,7 +365,8 @@ void BttvEmotes::loadEmotes()
                     return std::make_shared<const EmoteMap>(parseGlobalEmotes(
                         QJsonDocument::fromJson(bytes).array(), *emotes));
                 },
-                [this, epoch, networkApplied](std::shared_ptr<const EmoteMap> map) {
+                [this, epoch,
+                 networkApplied](std::shared_ptr<const EmoteMap> map) {
                     if (epoch != this->loadEpoch_)
                     {
                         return;

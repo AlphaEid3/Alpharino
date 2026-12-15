@@ -54,8 +54,6 @@
 #include "util/FormatTime.hpp"
 #include "util/Helpers.hpp"
 #include "util/PostToThread.hpp"
-
-#include <atomic>
 #include "util/QStringHash.hpp"
 #include "util/VectorMessageSink.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
@@ -76,6 +74,7 @@
 #include <rapidjson/document.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -1404,19 +1403,19 @@ void TwitchChannel::refreshBTTVChannelEmotes(bool manualRefresh)
         this->roomId(), "betterttv",
         [weak = this->weakFromThis(), displayName, epoch,
          networkApplied](const auto &jsonDoc) {
-            auto emoteMap = bttv::detail::parseChannelEmotes(jsonDoc.object(),
-                                                             displayName);
+            auto emoteMap =
+                bttv::detail::parseChannelEmotes(jsonDoc.object(), displayName);
             auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
-            runInGuiThread([weak, epoch, networkApplied,
-                            map = std::move(map)]() mutable {
-                auto shared = weak.lock();
-                if (!shared || epoch != shared->bttvEmoteEpoch_ ||
-                    networkApplied->load())
-                {
-                    return;
-                }
-                shared->setBttvEmotes(std::move(map));
-            });
+            runInGuiThread(
+                [weak, epoch, networkApplied, map = std::move(map)]() mutable {
+                    auto shared = weak.lock();
+                    if (!shared || epoch != shared->bttvEmoteEpoch_ ||
+                        networkApplied->load())
+                    {
+                        return;
+                    }
+                    shared->setBttvEmotes(std::move(map));
+                });
         });
 
     BttvEmotes::loadChannel(
@@ -1449,16 +1448,16 @@ void TwitchChannel::refreshFFZChannelEmotes(bool manualRefresh)
          networkApplied](const auto &jsonDoc) {
             auto emoteMap = ffz::detail::parseChannelEmotes(jsonDoc.object());
             auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
-            runInGuiThread([weak, epoch, networkApplied,
-                            map = std::move(map)]() mutable {
-                auto shared = weak.lock();
-                if (!shared || epoch != shared->ffzEmoteEpoch_ ||
-                    networkApplied->load())
-                {
-                    return;
-                }
-                shared->setFfzEmotes(std::move(map));
-            });
+            runInGuiThread(
+                [weak, epoch, networkApplied, map = std::move(map)]() mutable {
+                    auto shared = weak.lock();
+                    if (!shared || epoch != shared->ffzEmoteEpoch_ ||
+                        networkApplied->load())
+                    {
+                        return;
+                    }
+                    shared->setFfzEmotes(std::move(map));
+                });
         });
 
     FfzEmotes::loadChannel(
@@ -1509,30 +1508,29 @@ void TwitchChannel::refreshSevenTVChannelEmotes(bool manualRefresh)
     auto networkApplied = std::make_shared<std::atomic<bool>>(false);
     bool cacheHit = readProviderEmotesCache(
         this->roomId(), "seventv",
-        [weak = this->weakFromThis(), epoch,
-         networkApplied](auto jsonDoc) {
+        [weak = this->weakFromThis(), epoch, networkApplied](auto jsonDoc) {
             const auto json = jsonDoc.object();
             const auto emoteSet = json["emote_set"].toObject();
             const auto parsedEmotes = emoteSet["emotes"].toArray();
             auto emoteMap = seventv::detail::parseEmotes(
                 parsedEmotes, SeventvEmoteSetKind::Channel);
             auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
-            runInGuiThread([weak, epoch, networkApplied,
-                            map = std::move(map)]() mutable {
-                auto shared = weak.lock();
-                if (!shared || epoch != shared->seventvEmoteEpoch_ ||
-                    networkApplied->load())
-                {
-                    return;
-                }
-                shared->setSeventvEmotes(std::move(map));
-            });
+            runInGuiThread(
+                [weak, epoch, networkApplied, map = std::move(map)]() mutable {
+                    auto shared = weak.lock();
+                    if (!shared || epoch != shared->seventvEmoteEpoch_ ||
+                        networkApplied->load())
+                    {
+                        return;
+                    }
+                    shared->setSeventvEmotes(std::move(map));
+                });
         });
 
     SeventvEmotes::loadChannelEmotes(
         this->weak_from_this(), this->roomId(),
-        [weak = this->weakFromThis(), epoch,
-         networkApplied](auto &&emoteMap, const auto &channelInfo) {
+        [weak = this->weakFromThis(), epoch, networkApplied](
+            auto &&emoteMap, const auto &channelInfo) {
             auto shared = weak.lock();
             if (!shared || epoch != shared->seventvEmoteEpoch_)
             {
@@ -4041,8 +4039,7 @@ bool TwitchChannel::shouldDeferHiddenStartupLoads() const
 void TwitchChannel::deferStartupLoads()
 {
     this->startupLoadsDeferred_ = true;
-    noteStartupEvent(
-        QStringLiteral("defer channel=%1").arg(this->getName()));
+    noteStartupEvent(QStringLiteral("defer channel=%1").arg(this->getName()));
     const auto generation = ++this->startupLoadGeneration_;
     enqueueHiddenStartupLoad(this->weakFromThis());
 
@@ -4066,8 +4063,7 @@ void TwitchChannel::flushDeferredStartupLoads()
     }
     this->startupLoadsDeferred_ = false;
     ++this->startupLoadGeneration_;
-    noteStartupEvent(
-        QStringLiteral("flush channel=%1").arg(this->getName()));
+    noteStartupEvent(QStringLiteral("flush channel=%1").arg(this->getName()));
     this->refreshFFZChannelEmotes(false);
     this->refreshBTTVChannelEmotes(false);
     this->refreshSevenTVChannelEmotes(false);

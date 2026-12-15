@@ -3246,8 +3246,8 @@ void TwitchGql::getViewerCardModerationCounts(
                     .toString()
                     .endsWith(QStringLiteral("Error")))
             {
-                failureCallback(QStringLiteral(
-                    "Timeout and ban counts are unavailable"));
+                failureCallback(
+                    QStringLiteral("Timeout and ban counts are unavailable"));
                 return;
             }
             successCallback(timeouts.value(QStringLiteral("count")).toInt(0),

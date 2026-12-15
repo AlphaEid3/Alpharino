@@ -929,8 +929,8 @@ public:
 
     /// Misc
     BoolSetting betaUpdates = {"/misc/beta", false};
-    BoolSetting alpharinoAutomaticUpdates = {
-        "/misc/alpharinoAutomaticUpdates", true};
+    BoolSetting alpharinoAutomaticUpdates = {"/misc/alpharinoAutomaticUpdates",
+                                             true};
 #ifdef Q_OS_LINUX
     BoolSetting useKeyring = {"/misc/useKeyring", true};
 #endif
@@ -1002,10 +1002,9 @@ public:
                                              true};
     BoolSetting showUsercardNameHistoryButton = {
         "/usercard/showNameHistoryButton", true};
-    BoolSetting showUsercardBanners = {
-        "/usercard/showBanners", false};
-    QStringSetting usercardBannerDisplayMode = {
-        "/usercard/bannerDisplayMode", "above"};
+    BoolSetting showUsercardBanners = {"/usercard/showBanners", false};
+    QStringSetting usercardBannerDisplayMode = {"/usercard/bannerDisplayMode",
+                                                "above"};
     BoolSetting showUsercardLoadMoreMessagesButton = {
         "/usercard/showLoadMoreMessagesButton", true};
     BoolSetting alwaysLoadMoreUsercardMessages = {

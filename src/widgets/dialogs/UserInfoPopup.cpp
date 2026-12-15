@@ -117,6 +117,7 @@
 #include <QImageReader>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QLineEdit>
 #include <QLocale>
 #include <QMenu>
@@ -140,7 +141,6 @@
 #include <QUrlQuery>
 #include <QVBoxLayout>
 #include <QWidgetAction>
-#include <QLinearGradient>
 
 #include <algorithm>
 #include <array>
@@ -1847,8 +1847,7 @@ QString formatModerationDuration(int seconds)
     return QString::number(seconds) + QLatin1Char('s');
 }
 
-struct FirstChannelMessage
-{
+struct FirstChannelMessage {
     bool found = false;
     QString text;
     QDateTime at;
@@ -1908,8 +1907,7 @@ public:
     explicit UsercardBanner(QWidget *parent)
         : QWidget(parent)
     {
-        this->setSizePolicy(QSizePolicy::Expanding,
-                            QSizePolicy::Preferred);
+        this->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     }
 
     bool hasHeightForWidth() const override
@@ -1952,7 +1950,7 @@ protected:
 
             QRect target(QPoint(0, 0), size);
             target.moveCenter(this->rect().center());
-            
+
             painter.drawPixmap(target, this->pixmap_);
         }
 
@@ -1960,20 +1958,16 @@ protected:
             QStringLiteral("background"))
         {
             // Dark overlay over the entire banner
-            painter.fillRect(
-                this->rect(),
-                QColor(0, 0, 0, 100));
-            
+            painter.fillRect(this->rect(), QColor(0, 0, 0, 100));
+
             // Fade into the usercard background
             QLinearGradient gradient(0, 0, 0, 100);
-            
+
             gradient.setColorAt(0.0, QColor(15, 15, 15, 20));
             gradient.setColorAt(0.4, QColor(15, 15, 15, 130));
             gradient.setColorAt(1.0, QColor(15, 15, 15, 255));
-            
-            painter.fillRect(
-                QRect(0, 0, this->width(), 100),
-                gradient);
+
+            painter.fillRect(QRect(0, 0, this->width(), 100), gradient);
         }
     }
 
@@ -2138,8 +2132,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
             QStringLiteral("background"))
     {
         this->ui_.ivrBanner->setFixedHeight(100);
-        headerLayout->addWidget(this->ui_.ivrBanner, 0, 0,
-                                Qt::AlignTop);
+        headerLayout->addWidget(this->ui_.ivrBanner, 0, 0, Qt::AlignTop);
     }
 
     // first line
@@ -4754,10 +4747,10 @@ QString UserInfoPopup::loadMoreMessagesTooltip(bool loading) const
         this->usercardHistorySource_ == UsercardHistorySource::PublicLogs;
     if (loading)
     {
-        return publicLogs ? QStringLiteral(
-                                "Loading older messages from public logs")
-                          : QStringLiteral(
-                                "Loading older messages from Twitch mod logs");
+        return publicLogs
+                   ? QStringLiteral("Loading older messages from public logs")
+                   : QStringLiteral(
+                         "Loading older messages from Twitch mod logs");
     }
     return publicLogs
                ? QStringLiteral("Load older messages from public logs")
@@ -5115,8 +5108,7 @@ void UserInfoPopup::fetchPublicUsercardMessages(int emptyPageSkipsLeft,
                 event.channelId = line.channelId;
                 event.kind = line.isBan ? moderation_history::Kind::Ban
                                         : moderation_history::Kind::Timeout;
-                event.durationSeconds =
-                    line.isBan ? -1 : line.durationSeconds;
+                event.durationSeconds = line.isBan ? -1 : line.durationSeconds;
                 event.at = line.at;
                 event.source = QStringLiteral("public-logs");
                 moderation_history::record(std::move(event));
@@ -5185,8 +5177,7 @@ void UserInfoPopup::fetchPublicUsercardMessages(int emptyPageSkipsLeft,
                 gql.senderColor = it->color;
                 gql.senderBadges = it->badges;
                 gql.text = it->text;
-                gql.sentAt =
-                    it->sentAt.toUTC().toString(Qt::ISODateWithMs);
+                gql.sentAt = it->sentAt.toUTC().toString(Qt::ISODateWithMs);
                 messages.push_back(makeUsercardModLogMessage(
                     gql, renderChannel, channelName, self->userId_));
             }
@@ -5308,7 +5299,8 @@ void UserInfoPopup::requestFirstChannelMessage()
                         firstChannelMessageCache().insert(key, {});
                         return;
                     }
-                    self->applyFirstChannelMessage(chosen->sentAt, chosen->text);
+                    self->applyFirstChannelMessage(chosen->sentAt,
+                                                   chosen->text);
                 },
                 [self, generation, key](public_logs::Status status, QString) {
                     if (!self || generation != self->firstMessageGeneration_)
@@ -5341,7 +5333,8 @@ void UserInfoPopup::applyFirstChannelMessage(const QDateTime &at,
                                              const QString &text)
 {
     const auto body = text.simplified();
-    if (!at.isValid() || body.isEmpty() || this->ui_.firstMessageLabel == nullptr)
+    if (!at.isValid() || body.isEmpty() ||
+        this->ui_.firstMessageLabel == nullptr)
     {
         return;
     }
@@ -5385,7 +5378,8 @@ void UserInfoPopup::noteModLogFirstMessage()
     }
     QDateTime oldest;
     QString text;
-    for (const auto &message : this->usercardMessagesChannel_->getMessageSnapshot())
+    for (const auto &message :
+         this->usercardMessagesChannel_->getMessageSnapshot())
     {
         if (!message ||
             message->flags.hasAny({MessageFlag::System, MessageFlag::Timeout,
@@ -5480,18 +5474,18 @@ void UserInfoPopup::refreshModerationHistoryLine()
         {
             action += QStringLiteral(" · ") + event.reason;
         }
-        details.push_back(
-            event.at.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")) +
-            QStringLiteral(" · ") + event.channel + QStringLiteral(" · ") +
-            action);
+        details.push_back(event.at.toLocalTime().toString(
+                              QStringLiteral("yyyy-MM-dd HH:mm")) +
+                          QStringLiteral(" · ") + event.channel +
+                          QStringLiteral(" · ") + action);
     }
 
     auto timeouts = timeoutsHere + timeoutsElse;
     auto bans = bansHere + bansElse;
     if (this->modLogTimeoutCount_ >= 0)
     {
-        timeouts = std::max(timeoutsHere, this->modLogTimeoutCount_) +
-                   timeoutsElse;
+        timeouts =
+            std::max(timeoutsHere, this->modLogTimeoutCount_) + timeoutsElse;
     }
     if (this->modLogBanCount_ >= 0)
     {
@@ -5521,12 +5515,13 @@ void UserInfoPopup::refreshModerationHistoryLine()
         parts.push_back(QStringLiteral("Bans: %1").arg(bans));
     }
     QStringList tip;
-    tip.push_back(QStringLiteral(
-        "History Alpharino has seen or found in public logs, not Twitch's full record."));
+    tip.push_back(QStringLiteral("History Alpharino has seen or found in "
+                                 "public logs, not Twitch's full record."));
     if (this->modLogTimeoutCount_ >= 0 || this->modLogBanCount_ >= 0)
     {
         tip.push_back(
-            QStringLiteral("Twitch mod logs for this channel: %1 timeouts, %2 bans.")
+            QStringLiteral(
+                "Twitch mod logs for this channel: %1 timeouts, %2 bans.")
                 .arg(std::max(this->modLogTimeoutCount_, 0))
                 .arg(std::max(this->modLogBanCount_, 0)));
     }
@@ -5584,8 +5579,7 @@ void UserInfoPopup::requestModLogCounts()
             self->modLogBanCount_ = std::max(bans, 0);
             self->refreshModerationHistoryLine();
         },
-        [](const QString &) {
-        });
+        [](const QString &) {});
 }
 
 void UserInfoPopup::updateUserData()
@@ -7139,12 +7133,9 @@ void UserInfoPopup::loadIvrBanner(const QString &bannerUrl)
 
     const QUrl url(bannerUrl);
 
-    if (bannerUrl.isEmpty() ||
-        !url.isValid() ||
-        url.scheme() != QStringLiteral("https") ||
-        url.host().isEmpty() ||
-        !url.userInfo().isEmpty() ||
-        url.port(443) != 443)
+    if (bannerUrl.isEmpty() || !url.isValid() ||
+        url.scheme() != QStringLiteral("https") || url.host().isEmpty() ||
+        !url.userInfo().isEmpty() || url.port(443) != 443)
     {
         return;
     }

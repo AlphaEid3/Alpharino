@@ -857,7 +857,8 @@ void Window::addUpdateNotice(QLayout *layout)
     this->updateNotesLabel_ = new QLabel(this->updateNotice_);
     this->updateNotesLabel_->setTextFormat(Qt::RichText);
     this->updateNotesLabel_->setOpenExternalLinks(true);
-    this->updateNotesLabel_->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    this->updateNotesLabel_->setTextInteractionFlags(
+        Qt::TextBrowserInteraction);
 
     row->addWidget(this->updateNoticeLabel_, 1);
     row->addWidget(this->updateNowButton_);

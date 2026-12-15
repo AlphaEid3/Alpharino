@@ -140,23 +140,22 @@ void KickChannel::reloadSeventvEmotes(bool manualRefresh)
             auto emoteMap = seventv::detail::parseEmotes(
                 parsedEmotes, SeventvEmoteSetKind::Channel);
             auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
-            runInGuiThread([weak, epoch, networkApplied,
-                            map = std::move(map)]() mutable {
-                auto self = weak.lock();
-                if (!self || epoch != self->seventvEmoteEpoch_ ||
-                    networkApplied->load())
-                {
-                    return;
-                }
-                self->seventvEmotes_.set(std::move(map));
-            });
+            runInGuiThread(
+                [weak, epoch, networkApplied, map = std::move(map)]() mutable {
+                    auto self = weak.lock();
+                    if (!self || epoch != self->seventvEmoteEpoch_ ||
+                        networkApplied->load())
+                    {
+                        return;
+                    }
+                    self->seventvEmotes_.set(std::move(map));
+                });
         });
 
     SeventvEmotes::loadKickChannelEmotes(
         this->weakFromThis(), this->userID(),
-        [weak = this->weakFromThis(), epoch,
-         networkApplied](EmoteMap &&emotes,
-                         const SeventvEmotes::ChannelInfo &info) {
+        [weak = this->weakFromThis(), epoch, networkApplied](
+            EmoteMap &&emotes, const SeventvEmotes::ChannelInfo &info) {
             auto self = weak.lock();
             if (!self || epoch != self->seventvEmoteEpoch_)
             {

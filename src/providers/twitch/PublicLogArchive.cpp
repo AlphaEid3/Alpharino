@@ -95,19 +95,20 @@ void loadMonths(const QString &channel, const QString &user,
     const auto key = cacheKey(channel, user);
     if (key.startsWith(QLatin1Char('\n')) || key.endsWith(QLatin1Char('\n')))
     {
-        onError(Status::Failed, QStringLiteral("Public logs need a channel and a user."));
+        onError(Status::Failed,
+                QStringLiteral("Public logs need a channel and a user."));
         return;
     }
     if (auto cached = cachedMonths(key))
     {
         if (cached->notLogged)
         {
-            QTimer::singleShot(0, QCoreApplication::instance(),
-                               [onError = std::move(onError)]() mutable {
-                                   onError(Status::NotLogged,
-                                           QStringLiteral(
-                                               "No public logs for this channel"));
-                               });
+            QTimer::singleShot(
+                0, QCoreApplication::instance(),
+                [onError = std::move(onError)]() mutable {
+                    onError(Status::NotLogged,
+                            QStringLiteral("No public logs for this channel"));
+                });
             return;
         }
         deliver(std::move(onSuccess), std::move(cached->months));
@@ -149,7 +150,8 @@ void loadMonths(const QString &channel, const QString &user,
         .onError([key, onError = std::move(onError)](
                      const NetworkResult &result) mutable {
             const bool notLogged = result.status() == 404;
-            runInGuiThread([key, notLogged, onError = std::move(onError)]() mutable {
+            runInGuiThread([key, notLogged,
+                            onError = std::move(onError)]() mutable {
                 if (notLogged)
                 {
                     storeMonths(key, CachedMonths{true, {}});
@@ -204,7 +206,8 @@ void loadPage(const QString &channel, const QString &user, Month month,
                     onError](const NetworkResult &result) mutable {
             QString error;
             auto parsed = parseMessagePage(result.getData(), &error);
-            runInGuiThread([parsed = std::move(parsed), error = std::move(error),
+            runInGuiThread([parsed = std::move(parsed),
+                            error = std::move(error),
                             onSuccess = std::move(onSuccess),
                             onError = std::move(onError)]() mutable {
                 if (!parsed)
@@ -220,7 +223,8 @@ void loadPage(const QString &channel, const QString &user, Month month,
             });
         })
         .onError([onSuccess = std::move(onSuccess),
-                  onError = std::move(onError)](const NetworkResult &result) mutable {
+                  onError =
+                      std::move(onError)](const NetworkResult &result) mutable {
             const bool notLogged = result.status() == 404;
             runInGuiThread([notLogged, onSuccess = std::move(onSuccess),
                             onError = std::move(onError)]() mutable {

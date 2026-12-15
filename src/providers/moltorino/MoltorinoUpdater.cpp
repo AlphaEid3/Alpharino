@@ -1,12 +1,11 @@
 #include "providers/moltorino/MoltorinoUpdater.hpp"
 
-#include "providers/alpharino/AlpharinoUpdater.hpp"
-
 #include "Application.hpp"
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
 #include "common/QLogging.hpp"
 #include "common/Version.hpp"
+#include "providers/alpharino/AlpharinoUpdater.hpp"
 #include "singletons/Paths.hpp"
 #include "singletons/WindowManager.hpp"
 #include "util/PostToThread.hpp"

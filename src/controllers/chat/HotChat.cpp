@@ -168,8 +168,7 @@ bool HotChat::isHot(const QString &channelName, int sensitivity) const
     const auto now = Clock::now();
     roll(*it, now);
     const auto recentCount = sumLast(*it, kRecentSeconds);
-    const auto baselineCount =
-        sumLast(*it, kBucketCount) - recentCount;
+    const auto baselineCount = sumLast(*it, kBucketCount) - recentCount;
     const double recentRate = recentCount / 8.0;
     const double baselineRate = baselineCount / 60.0;
     const auto observedFor = now - it->started;

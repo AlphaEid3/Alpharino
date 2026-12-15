@@ -118,13 +118,14 @@ std::optional<QVector<Month>> parseMonthList(const QByteArray &data,
         months.push_back(Month{*year, *month});
     }
 
-    std::sort(months.begin(), months.end(), [](const Month &left, const Month &right) {
-        if (left.year != right.year)
-        {
-            return left.year > right.year;
-        }
-        return left.month > right.month;
-    });
+    std::sort(months.begin(), months.end(),
+              [](const Month &left, const Month &right) {
+                  if (left.year != right.year)
+                  {
+                      return left.year > right.year;
+                  }
+                  return left.month > right.month;
+              });
     months.erase(std::unique(months.begin(), months.end()), months.end());
     return months;
 }
@@ -170,7 +171,8 @@ std::optional<Page> parseMessagePage(const QByteArray &data, QString *error)
         const auto type = row.value(QStringLiteral("type")).toInt(-1);
         const auto sentAt =
             parseTimestamp(row.value(QStringLiteral("timestamp")).toString());
-        auto login = cleanName(row.value(QStringLiteral("username")).toString());
+        auto login =
+            cleanName(row.value(QStringLiteral("username")).toString());
         if (login.isEmpty())
         {
             login = cleanName(tagText(tags, "display-name"));
@@ -301,8 +303,8 @@ QStringList publicLogParseSelfCheck()
                 line.login != QStringLiteral("pajlada") ||
                 line.userId != QStringLiteral("11148817") ||
                 line.color != QStringLiteral("#CC44FF") ||
-                line.id != QStringLiteral(
-                               "233b4741-cf1f-4505-a982-8aba2c83d6db") ||
+                line.id !=
+                    QStringLiteral("233b4741-cf1f-4505-a982-8aba2c83d6db") ||
                 !line.sentAt.isValid())
             {
                 fail(QStringLiteral("privmsg fields"));

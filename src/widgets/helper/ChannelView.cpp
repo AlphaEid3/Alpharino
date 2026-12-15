@@ -4994,10 +4994,11 @@ void ChannelView::messageAddedAtStart(std::vector<MessagePtr> &messages)
     {
         const auto channelName =
             this->channel_ ? this->channel_->getName() : QString();
-        noteStartupEvent(QStringLiteral("history channel=%1 count=%2 onscreen=%3")
-                             .arg(channelName)
-                             .arg(messages.size())
-                             .arg(this->isVisible() ? 1 : 0));
+        noteStartupEvent(
+            QStringLiteral("history channel=%1 count=%2 onscreen=%3")
+                .arg(channelName)
+                .arg(messages.size())
+                .arg(this->isVisible() ? 1 : 0));
     }
 
     if (!this->messageLayoutsMaterialized_)

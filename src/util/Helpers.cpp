@@ -579,7 +579,8 @@ bool readProviderEmotesCache(const QString &id, const QString &provider,
         return false;
     }
 
-    auto stored = std::make_shared<std::function<void(QJsonDocument)>>(callback);
+    auto stored =
+        std::make_shared<std::function<void(QJsonDocument)>>(callback);
     pool->start([cachePath, id, provider, stored] {
         QFile responseCache(cachePath);
         if (!responseCache.open(QIODevice::ReadOnly))

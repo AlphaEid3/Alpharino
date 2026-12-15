@@ -2102,13 +2102,12 @@ MoltorinoPage::MoltorinoPage()
     // Apply a typed value when Enter is pressed or the box loses focus,
     // instead of letting the combo box append it to the preset list
     hideConnectionMessages->setInsertPolicy(QComboBox::NoInsert);
-    QObject::connect(hideConnectionMessages->lineEdit(),
-                     &QLineEdit::editingFinished, this,
-                     [hideConnectionMessages, connectionMessageSeconds] {
-                         getSettings()->hideConnectionMessagesAfter =
-                             connectionMessageSeconds(
-                                 hideConnectionMessages->currentText());
-                     });
+    QObject::connect(
+        hideConnectionMessages->lineEdit(), &QLineEdit::editingFinished, this,
+        [hideConnectionMessages, connectionMessageSeconds] {
+            getSettings()->hideConnectionMessagesAfter =
+                connectionMessageSeconds(hideConnectionMessages->currentText());
+        });
 
     SettingWidget::checkbox("Continuous background across splits",
                             s.continuousSplitBackground)
@@ -2339,14 +2338,14 @@ MoltorinoPage::MoltorinoPage()
         ->setTooltip(
             "Show a compact usercard button for previous Twitch names.")
         ->addTo(*view);
-    SettingWidget::checkbox("Show usercard banners",
-                            s.showUsercardBanners)
-        ->setTooltip("Show the user's profile banner on their usercard if they have one.")
+    SettingWidget::checkbox("Show usercard banners", s.showUsercardBanners)
+        ->setTooltip("Show the user's profile banner on their usercard if they "
+                     "have one.")
         ->addTo(*view);
     const std::vector<std::pair<QString, QVariant>> bannerDisplayModes{
         {"Above usercard", "above"}, {"Behind profile", "background"}};
-    SettingWidget::dropdown("Banner display",
-                            s.usercardBannerDisplayMode, bannerDisplayModes)
+    SettingWidget::dropdown("Banner display", s.usercardBannerDisplayMode,
+                            bannerDisplayModes)
         ->setTooltip("Choose where the user's profile banner is displayed.")
         ->conditionallyEnabledBy(s.showUsercardBanners)
         ->addTo(*view);

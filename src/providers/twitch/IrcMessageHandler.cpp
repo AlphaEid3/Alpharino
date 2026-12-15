@@ -701,7 +701,8 @@ void IrcMessageHandler::handleClearChatMessage(Communi::IrcMessage *message)
         event.at = time;
         event.source = QStringLiteral("live");
         bool durationOk = false;
-        const auto duration = tags.getOrEmpty("ban-duration").toInt(&durationOk);
+        const auto duration =
+            tags.getOrEmpty("ban-duration").toInt(&durationOk);
         if (durationOk && duration > 0)
         {
             event.kind = moderation_history::Kind::Timeout;

@@ -1190,9 +1190,8 @@ bool WindowManager::isChannelOpenButHidden(const QString &channelName) const
         {
             for (const auto &child : multi->channels())
             {
-                if (child.channel &&
-                    child.channel->getName().compare(
-                        channelName, Qt::CaseInsensitive) == 0)
+                if (child.channel && child.channel->getName().compare(
+                                         channelName, Qt::CaseInsensitive) == 0)
                 {
                     return true;
                 }
