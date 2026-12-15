@@ -40,11 +40,13 @@
 #include "providers/tiktok/TikTokChatServer.hpp"
 #include "providers/tiktok/TikTokMessageBuilder.hpp"
 #include "providers/translation/Translator.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/youtube/YouTubeAccount.hpp"
 #include "providers/youtube/YouTubeChannel.hpp"
+#include "providers/youtube/YouTubeChatServer.hpp"
 #include "providers/youtube/YouTubeMessageBuilder.hpp"
 #include "singletons/Resources.hpp"
 #include "singletons/Settings.hpp"
@@ -112,6 +114,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -1617,6 +1620,15 @@ ChannelView::ChannelView(InternalCtor /*tag*/, QWidget *parent, Split *split,
         this->scrollUpdateRequested();
     });
 
+    this->connectionMessageTimer_.setSingleShot(true);
+    // A coarse timer can fire 5% early (15s on a 5 minute delay)
+    this->connectionMessageTimer_.setTimerType(Qt::PreciseTimer);
+    QObject::connect(&this->connectionMessageTimer_, &QTimer::timeout, this,
+                     [this] {
+                         this->queueLayout();
+                         this->scheduleConnectionMessageHiding();
+                     });
+
     this->grabGesture(Qt::PanGesture);
 
     // TODO: Figure out if we need this, and if so, why
@@ -1900,6 +1912,12 @@ void ChannelView::initializeSignals()
     getSettings()->continuousSplitBackground.connect(
         [this] {
             this->update();
+        },
+        this->signalHolder_, false);
+
+    getSettings()->hideConnectionMessagesAfter.connect(
+        [this] {
+            this->scheduleConnectionMessageHiding();
         },
         this->signalHolder_, false);
 
@@ -3248,6 +3266,13 @@ ChannelPtr ChannelView::inferChannel(const Message &msg,
         break;
     }
 
+    if (auto *feed = dynamic_cast<activityfeed::Feed *>(base.get()))
+    {
+        if (auto source = feed->sourceFor(msg))
+        {
+            return source;
+        }
+    }
     auto *mc = dynamic_cast<MultiChannel *>(base.get());
     if (!mc)
     {
@@ -3730,6 +3755,8 @@ void ChannelView::setChannel(const ChannelPtr &underlyingChannel,
             handleChan(underlyingChannel.get());
         }
     }
+
+    this->scheduleConnectionMessageHiding();
 }
 
 void ChannelView::setFilters(const QList<QUuid> &ids)
@@ -4646,6 +4673,13 @@ bool ChannelView::hasSourceChannel() const
 void ChannelView::messageAppended(MessagePtr &message,
                                   std::optional<MessageFlags> overridingFlags)
 {
+    // A newer message expires after the pending ones, so keep a running timer
+    if (message->isConnectionMessage() &&
+        !this->connectionMessageTimer_.isActive())
+    {
+        this->scheduleConnectionMessageHiding();
+    }
+
     auto *messageFlags = &message->flags;
     if (overridingFlags)
     {
@@ -5086,6 +5120,13 @@ void ChannelView::messageAddedAtStart(std::vector<MessagePtr> &messages)
 void ChannelView::messageReplaced(size_t hint, const MessagePtr &prev,
                                   const MessagePtr &replacement)
 {
+    // "disconnected" gets replaced with "reconnected"
+    if (replacement->isConnectionMessage() &&
+        !this->connectionMessageTimer_.isActive())
+    {
+        this->scheduleConnectionMessageHiding();
+    }
+
     if (!this->messageLayoutsMaterialized_)
     {
         if (this->virtualizedScrollAnchor_ == prev)
@@ -5160,6 +5201,39 @@ void ChannelView::messageReplaced(size_t hint, const MessagePtr &prev,
         this->highlightedMessage_ = newItem.get();
     }
     this->queueLayout();
+}
+
+void ChannelView::scheduleConnectionMessageHiding()
+{
+    this->connectionMessageTimer_.stop();
+
+    const int delay = getSettings()->hideConnectionMessagesAfter;
+    if (delay <= 0)
+    {
+        return;
+    }
+
+    const qint64 delayMsecs = delay * 1000LL;
+    std::optional<qint64> nextMsecs;
+    for (const auto &message : this->channel_->getMessageSnapshot())
+    {
+        if (!message->isConnectionMessage())
+        {
+            continue;
+        }
+        const qint64 remaining = delayMsecs - message->msecsSinceParsed();
+        if (remaining > 0 && (!nextMsecs || remaining < *nextMsecs))
+        {
+            nextMsecs = remaining;
+        }
+    }
+
+    if (nextMsecs)
+    {
+        // settings.json can be edited by hand
+        this->connectionMessageTimer_.start(static_cast<int>(
+            std::min<qint64>(*nextMsecs, std::numeric_limits<int>::max())));
+    }
 }
 
 void ChannelView::messagesUpdated()
@@ -5640,15 +5714,24 @@ MessageElementFlags ChannelView::getFlags() const
         {
             flags.set(MessageElementFlag::RepeatedMessageCounter);
         }
+        const bool isActivity =
+            this->underlyingChannel_ && this->underlyingChannel_->getType() ==
+                                            Channel::Type::TwitchActivity;
         if (this->underlyingChannel_ ==
                 getApp()->getTwitch()->getMentionsChannel() ||
             this->underlyingChannel_ ==
                 getApp()->getTwitch()->getLiveChannel() ||
             this->underlyingChannel_ ==
-                getApp()->getTwitch()->getAutomodChannel())
+                getApp()->getTwitch()->getAutomodChannel() ||
+            isActivity)
         {
             flags.set(MessageElementFlag::ChannelName);
             flags.unset(MessageElementFlag::ChannelPointReward);
+        }
+        // The feed mixes platforms, so mark each line like multi-chat does
+        if (isActivity)
+        {
+            flags.set(MessageElementFlag::PlatformBadgeAlways);
         }
     }
 
@@ -5803,7 +5886,8 @@ bool ChannelView::canReplyToMessage(const MessagePtr &message) const
     if (!source ||
         (!source->isTwitchOrKickChannel() && !source->isYouTubeChannel()) ||
         source->getType() == Channel::Type::TwitchWhispers ||
-        source->getType() == Channel::Type::TwitchLive)
+        source->getType() == Channel::Type::TwitchLive ||
+        source->getType() == Channel::Type::TwitchActivity)
     {
         return false;
     }
@@ -6982,6 +7066,7 @@ void ChannelView::mouseReleaseEvent(QMouseEvent *event)
                             QUrl(u"https://www.twitch.tv/" % userName));
                         break;
                     case Channel::Type::TwitchMentions:
+                    case Channel::Type::TwitchActivity:
                         openTwitchUsercard(layout->getMessage()->channelName,
                                            userName);
                         break;
@@ -7294,6 +7379,40 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
                     });
 
     auto contextMessage = layout->getMessagePtr();
+    if (auto feed = std::dynamic_pointer_cast<activityfeed::Feed>(
+            this->underlyingChannel_))
+    {
+        if (const auto type = feed->eventType(contextMessage))
+        {
+            menu->addSeparator();
+            if (!contextMessage->loginName.isEmpty())
+            {
+                const auto &name = contextMessage->displayName.isEmpty()
+                                       ? contextMessage->loginName
+                                       : contextMessage->displayName;
+                HiddenUser user{hiddenUserPlatform(contextMessage->platform),
+                                contextMessage->userID,
+                                contextMessage->loginName,
+                                {}};
+                menu->addAction(u"Hide alerts from %1"_s.arg(name),
+                                [feed, user] {
+                                    auto config = feed->config();
+                                    config.hiddenAccounts.append(user);
+                                    feed->setConfig(std::move(config));
+                                    getApp()->getWindows()->queueSave();
+                                });
+            }
+            menu->addAction(
+                u"Hide all %1"_s.arg(activityfeed::eventTypeName(*type)),
+                [feed, type = *type] {
+                    auto config = feed->config();
+                    config.disabled.insert(type);
+                    feed->setConfig(std::move(config));
+                    getApp()->getWindows()->queueSave();
+                });
+            menu->addSeparator();
+        }
+    }
     if (contextMessage->translatedFrom != nullptr)
     {
         menu->addAction("Show &original", [channel = this->underlyingChannel_,
@@ -8047,6 +8166,13 @@ void ChannelView::showYouTubeUserPopup(const MessagePtr &message,
             contextChannel = search->sourceChannelForMessage(message);
         }
     }
+    if (contextChannel &&
+        contextChannel->getType() == Channel::Type::TwitchActivity &&
+        !message->channelName.isEmpty())
+    {
+        contextChannel =
+            getApp()->getYouTubeChatServer()->getOrCreate(message->channelName);
+    }
     if (!std::dynamic_pointer_cast<YouTubeChannel>(contextChannel))
     {
         return;
@@ -8234,6 +8360,8 @@ bool ChannelView::mayContainMessage(const MessagePtr &message)
             return message->flags.has(MessageFlag::System);
         case Channel::Type::TwitchAutomod:
             return message->flags.has(MessageFlag::AutoMod);
+        case Channel::Type::TwitchActivity:
+            return true;
         case Channel::Type::TwitchEnd:  // TODO: not used?
         case Channel::Type::None:       // Unspecific
         case Channel::Type::Misc:       // Unspecific
@@ -8970,7 +9098,8 @@ bool ChannelView::canReplyToMessages() const
                (channel->isTwitchOrKickChannel() ||
                 channel->isYouTubeChannel()) &&
                channel->getType() != Channel::Type::TwitchWhispers &&
-               channel->getType() != Channel::Type::TwitchLive;
+               channel->getType() != Channel::Type::TwitchLive &&
+               channel->getType() != Channel::Type::TwitchActivity;
     };
     if (const auto *multi =
             dynamic_cast<MultiChannel *>(this->underlyingChannel_.get()))

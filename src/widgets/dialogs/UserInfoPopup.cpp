@@ -140,6 +140,7 @@
 #include <QUrlQuery>
 #include <QVBoxLayout>
 #include <QWidgetAction>
+#include <QLinearGradient>
 
 #include <algorithm>
 #include <array>
@@ -1901,6 +1902,85 @@ using namespace literals;
 
 static void openYouTubeUrl(const QUrl &url);
 
+class UsercardBanner : public QWidget
+{
+public:
+    explicit UsercardBanner(QWidget *parent)
+        : QWidget(parent)
+    {
+        this->setSizePolicy(QSizePolicy::Expanding,
+                            QSizePolicy::Preferred);
+    }
+
+    bool hasHeightForWidth() const override
+    {
+        return true;
+    }
+
+    int heightForWidth(int width) const override
+    {
+        return qRound(width * 0.2);
+    }
+
+    void setPixmap(QPixmap pixmap)
+    {
+        this->pixmap_ = std::move(pixmap);
+        this->update();
+    }
+
+    bool hasPixmap() const
+    {
+        return !this->pixmap_.isNull();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+
+        QPainterPath clip;
+        clip.addRoundedRect(QRectF(this->rect()), 8, 8);
+        painter.setClipPath(clip);
+        painter.fillRect(this->rect(), Qt::black);
+
+        if (!this->pixmap_.isNull())
+        {
+            const auto size = this->pixmap_.size().scaled(
+                this->size(), Qt::KeepAspectRatioByExpanding);
+
+            QRect target(QPoint(0, 0), size);
+            target.moveCenter(this->rect().center());
+            
+            painter.drawPixmap(target, this->pixmap_);
+        }
+
+        if (getSettings()->usercardBannerDisplayMode ==
+            QStringLiteral("background"))
+        {
+            // Dark overlay over the entire banner
+            painter.fillRect(
+                this->rect(),
+                QColor(0, 0, 0, 100));
+            
+            // Fade into the usercard background
+            QLinearGradient gradient(0, 0, 0, 100);
+            
+            gradient.setColorAt(0.0, QColor(15, 15, 15, 20));
+            gradient.setColorAt(0.4, QColor(15, 15, 15, 130));
+            gradient.setColorAt(1.0, QColor(15, 15, 15, 255));
+            
+            painter.fillRect(
+                QRect(0, 0, this->width(), 100),
+                gradient);
+        }
+    }
+
+private:
+    QPixmap pixmap_;
+};
+
 void UserInfoPopup::addShortcuts()
 {
     const auto makeModeratorHotkey = [this](bool promptForReason) {
@@ -2036,8 +2116,38 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                       .withoutMargin();
     auto layout = layers.emplace<QVBoxLayout>();
 
+    // IVR profile banner
+    auto *ivrBanner = new UsercardBanner(this);
+    ivrBanner->hide();
+    this->ui_.ivrBanner = ivrBanner;
+    if (getSettings()->usercardBannerDisplayMode !=
+        QStringLiteral("background"))
+    {
+        layout->addWidget(ivrBanner);
+    }
+
+    // Profile header
+    auto *profileHeader = new QWidget(this);
+    auto *headerLayout = new QGridLayout(profileHeader);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(0);
+
+    // Banner behind profile header
+    if (this->ui_.ivrBanner != nullptr &&
+        getSettings()->usercardBannerDisplayMode ==
+            QStringLiteral("background"))
+    {
+        this->ui_.ivrBanner->setFixedHeight(100);
+        headerLayout->addWidget(this->ui_.ivrBanner, 0, 0,
+                                Qt::AlignTop);
+    }
+
     // first line
-    auto head = layout.emplace<QHBoxLayout>().withoutMargin();
+    auto *headLayout = new QHBoxLayout;
+    headLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->addLayout(headLayout, 0, 0);
+
+    auto head = LayoutCreator<QHBoxLayout>(headLayout);
     {
         auto avatarBox = head.emplace<QVBoxLayout>().withoutMargin();
         avatarBox->setAlignment(Qt::AlignTop);
@@ -2472,6 +2582,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
         }
     }
 
+    layout->addWidget(profileHeader);
     layout.emplace<Line>(false);
 
     // second line
@@ -3084,10 +3195,21 @@ void UserInfoPopup::installEvents()
                      [this]() {
                          this->updateNotes();
                          this->refreshAvatarVisibility();
+                         this->refreshBannerVisibility();
                      });
     getSettings()->streamerModeHideUsercardAvatars.connect(
         [this](bool) {
             this->refreshAvatarVisibility();
+        },
+        this->signalHolder_, false);
+    getSettings()->streamerModeHideUsercardBanners.connect(
+        [this](bool) {
+            this->refreshBannerVisibility();
+        },
+        this->signalHolder_, false);
+    getSettings()->showUsercardBanners.connect(
+        [this](bool) {
+            this->refreshBannerVisibility();
         },
         this->signalHolder_, false);
 
@@ -3477,8 +3599,27 @@ void UserInfoPopup::refreshAvatarVisibility()
     }
 }
 
+void UserInfoPopup::refreshBannerVisibility()
+{
+    if (this->ui_.ivrBanner != nullptr)
+    {
+        const bool hidden = getApp()->getStreamerMode()->isEnabled() &&
+                            getSettings()->streamerModeHideUsercardBanners;
+        this->ui_.ivrBanner->setVisible(getSettings()->showUsercardBanners &&
+                                        !hidden &&
+                                        this->ui_.ivrBanner->hasPixmap());
+        if (getSettings()->showUsercardBanners && !hidden &&
+            !this->ui_.ivrBanner->hasPixmap() && !this->ivrBannerLoading_ &&
+            !this->ivrBannerUrl_.isEmpty())
+        {
+            this->loadIvrBanner(this->ivrBannerUrl_);
+        }
+    }
+}
+
 void UserInfoPopup::resetTargetState()
 {
+    this->loadIvrBanner({});
     ++this->userDataRequestGeneration_;
     ++this->seventvUserRequestGeneration_;
     this->twitchUserStateConnection_.reset();
@@ -6975,11 +7116,79 @@ void UserInfoPopup::updateUsercardColor()
     this->updateUsercardStatusIcons();
 }
 
+void UserInfoPopup::loadIvrBanner(const QString &bannerUrl)
+{
+    const auto generation = ++this->ivrBannerRequestGeneration_;
+    this->ivrBannerUrl_ = bannerUrl;
+    this->ivrBannerLoading_ = false;
+
+    if (this->ui_.ivrBanner == nullptr)
+    {
+        return;
+    }
+
+    this->ui_.ivrBanner->setPixmap(QPixmap{});
+    this->ui_.ivrBanner->hide();
+
+    if (!getSettings()->showUsercardBanners ||
+        (getApp()->getStreamerMode()->isEnabled() &&
+         getSettings()->streamerModeHideUsercardBanners))
+    {
+        return;
+    }
+
+    const QUrl url(bannerUrl);
+
+    if (bannerUrl.isEmpty() ||
+        !url.isValid() ||
+        url.scheme() != QStringLiteral("https") ||
+        url.host().isEmpty() ||
+        !url.userInfo().isEmpty() ||
+        url.port(443) != 443)
+    {
+        return;
+    }
+
+    this->ivrBannerLoading_ = true;
+    NetworkRequest(bannerUrl)
+        .caller(this)
+        .timeout(10000)
+        .maximumResponseSize(MAX_AVATAR_BYTES)
+        .onSuccess([this, generation, bannerUrl](const NetworkResult &result) {
+            if (generation != this->ivrBannerRequestGeneration_ ||
+                bannerUrl != this->ivrBannerUrl_ ||
+                this->ui_.ivrBanner == nullptr)
+            {
+                return;
+            }
+
+            this->ivrBannerLoading_ = false;
+            auto pixmap = readUsercardAvatar(result.getData());
+
+            if (pixmap.isNull())
+            {
+                return;
+            }
+
+            this->ui_.ivrBanner->setPixmap(pixmap);
+            this->refreshBannerVisibility();
+        })
+        .onError([this, generation](const NetworkResult &) {
+            if (generation == this->ivrBannerRequestGeneration_)
+            {
+                this->ivrBannerLoading_ = false;
+            }
+        })
+        .execute();
+}
+
 void UserInfoPopup::applyIvrUserProfile(const IvrUserProfile &profile)
 {
     auto *settings = getSettings();
 
     this->ui_.bannedAvatarLabel->setVisible(profile.banned);
+
+    this->loadIvrBanner(profile.banner);
 
     this->apiUserColor_ = QColor(profile.chatColor);
     this->apiUserColorLookupFinished_ = true;

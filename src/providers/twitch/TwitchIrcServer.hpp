@@ -85,6 +85,7 @@ public:
     virtual ChannelPtr getMentionsChannel() const = 0;
     virtual ChannelPtr getLiveChannel() const = 0;
     virtual ChannelPtr getAutomodChannel() const = 0;
+    virtual ChannelPtr getActivityChannel() const = 0;
 
     virtual QString getLastUserThatWhisperedMe() const = 0;
     virtual void setLastUserThatWhisperedMe(const QString &user) = 0;
@@ -161,6 +162,8 @@ public:
 private:
     void forEachTwitchChannel(std::function<void(TwitchChannel &)> func);
 
+    void addGlobalConnectionNotice(const QString &messageText);
+
     Atomic<QString> lastUserThatWhisperedMe;
 
     const ChannelPtr whispersChannel;
@@ -176,6 +179,7 @@ public:
     ChannelPtr getMentionsChannel() const override;
     ChannelPtr getLiveChannel() const override;
     ChannelPtr getAutomodChannel() const override;
+    ChannelPtr getActivityChannel() const override;
 
     QString getLastUserThatWhisperedMe() const override;
     void setLastUserThatWhisperedMe(const QString &user) override;

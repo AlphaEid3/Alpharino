@@ -19,6 +19,7 @@
 #include "messages/MessageElement.hpp"
 #include "messages/MessageSink.hpp"
 #include "messages/MessageThread.hpp"
+#include "providers/twitch/ActivityFeed.hpp"
 #include "providers/twitch/ModerationHistory.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchAccountManager.hpp"
@@ -946,6 +947,7 @@ void IrcMessageHandler::handleUserNoticeMessage(Communi::IrcMessage *message,
         return;
     }
     parseUserNoticeMessageInto(message, *channel, channel);
+    activityfeed::addUserNotice(*message, *channel);
 }
 
 void IrcMessageHandler::parseUserNoticeMessageInto(Communi::IrcMessage *message,
@@ -1302,7 +1304,8 @@ void IrcMessageHandler::handleJoinMessage(Communi::IrcMessage *message)
             : getApp()->getAccounts()->twitch.getCurrent()->getUserName();
     if (message->nick().compare(ownNick, Qt::CaseInsensitive) == 0)
     {
-        twitchChannel->addSystemMessage("joined channel");
+        twitchChannel->addSystemMessage("joined channel",
+                                        MessageFlag::ConnectionNotice);
         twitchChannel->joined.invoke();
     }
     else if (getSettings()->showJoins.getValue())

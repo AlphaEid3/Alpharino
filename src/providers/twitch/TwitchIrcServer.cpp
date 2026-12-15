@@ -19,6 +19,7 @@
 #include "providers/seventv/SeventvEmotes.hpp"
 #include "providers/seventv/SeventvEventAPI.hpp"
 #include "providers/seventv/SeventvPersonalEmotes.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/IrcMessageHandler.hpp"
 #include "providers/twitch/PubSubManager.hpp"
@@ -295,7 +296,7 @@ TwitchIrcServer::TwitchIrcServer()
                 << "Read connection reconnect requested. Timeout:" << timeout;
             if (timeout)
             {
-                this->addGlobalSystemMessage(
+                this->addGlobalConnectionNotice(
                     "Server connection timed out, reconnecting");
             }
             this->readConnection_->smartReconnect();
@@ -722,6 +723,7 @@ void TwitchIrcServer::privateMessageReceived(
         auto *twitchChannel = static_cast<TwitchChannel *>(chan.get());
         IrcMessageHandler::parsePrivMessageInto(message, *twitchChannel,
                                                 twitchChannel);
+        activityfeed::addCheer(*message, *twitchChannel);
     }
 }
 
@@ -844,7 +846,7 @@ void TwitchIrcServer::handleReadMessage(Communi::IrcMessage *message,
             return;
         }
 
-        this->addGlobalSystemMessage(
+        this->addGlobalConnectionNotice(
             "Twitch Servers requested us to reconnect, reconnecting");
         this->markChannelsConnected();
         this->connect();
@@ -876,7 +878,7 @@ void TwitchIrcServer::writeConnectionMessageReceived(
     }
     else if (command == "RECONNECT")
     {
-        this->addGlobalSystemMessage(
+        this->addGlobalConnectionNotice(
             "Twitch Servers requested us to reconnect, reconnecting");
         this->connect();
     }
@@ -1295,6 +1297,12 @@ std::shared_ptr<Channel> TwitchIrcServer::getCustomChannel(
         return this->automodChannel;
     }
 
+    if (channelName == "/activity")
+    {
+        return activityfeed::Feed::create(
+            activityfeed::Config{.allOpen = true});
+    }
+
     static auto getTimer = [this](ChannelPtr channel, int msBetweenMessages,
                                   bool addInitialMessages) {
         if (addInitialMessages)
@@ -1568,6 +1576,11 @@ ChannelPtr TwitchIrcServer::getLiveChannel() const
 ChannelPtr TwitchIrcServer::getAutomodChannel() const
 {
     return this->automodChannel;
+}
+
+ChannelPtr TwitchIrcServer::getActivityChannel() const
+{
+    return activityfeed::Feed::findOpen();
 }
 
 QString TwitchIrcServer::getLastUserThatWhisperedMe() const
@@ -1935,6 +1948,16 @@ void TwitchIrcServer::addGlobalSystemMessage(const QString &messageText)
     });
 }
 
+void TwitchIrcServer::addGlobalConnectionNotice(const QString &messageText)
+{
+    MessageBuilder b(systemMessage, messageText);
+    b->flags.set(MessageFlag::ConnectionNotice);
+    auto message = b.release();
+    this->forEachChannel([&message](const auto &channel) {
+        channel->addMessage(message, MessageContext::Original);
+    });
+}
+
 void TwitchIrcServer::forEachChannel(std::function<void(ChannelPtr)> func)
 {
     QVarLengthArray<ChannelPtr, 16> channels;
@@ -2147,6 +2170,11 @@ ChannelPtr TwitchIrcServer::getOrAddAnonymousChannel(
 ChannelPtr TwitchIrcServer::getChannelOrEmpty(const QString &dirtyChannelName)
 {
     auto channelName = cleanChannelName(dirtyChannelName);
+
+    if (channelName == "/activity")
+    {
+        return this->getActivityChannel();
+    }
 
     if (receivingChannel && receivingChannel->getName() == channelName)
     {

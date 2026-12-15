@@ -2237,7 +2237,10 @@ void PollDialog::applySizeConstraints()
         }
     }
 
-    this->applyPopupSize(QSize(targetWidth, targetHeight));
+    const auto minimum = DEFAULT_DIALOG_SIZE * this->scale();
+    this->applyPopupSize(
+        QSize(targetWidth, targetHeight),
+        QSize(minimum.width(), std::min(minimum.height(), targetHeight)));
 }
 
 }  // namespace chatterino
