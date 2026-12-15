@@ -1705,6 +1705,13 @@ MoltorinoPage::MoltorinoPage()
     view->addTitle("Translation");
     view->addDescription("Choose how Moltorino translates messages.");
 
+    SettingWidget::checkbox("Translate non-English messages on hover",
+                            s.translateNonEnglishOnHover)
+        ->setTooltip(
+            "After a short pause over a non-English message, show a small "
+            "English translation.")
+        ->addTo(*view);
+
     SettingWidget::dropdown("Translation service", s.translationProvider,
                             translationProviderItems())
         ->setTooltip("Choose the service Moltorino uses for translations.")

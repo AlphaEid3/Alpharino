@@ -1346,6 +1346,11 @@ public:
         "/moltorino/client/abnormalNonceHighlightColor", "#44ff4d4d"};
     BoolSetting showTranslateMessageContextAction{
         "/moltorino/client/showTranslateMessageContextAction", true};
+    BoolSetting translateNonEnglishOnHover{
+        "/alpharino/translateNonEnglishOnHover", true};
+    QStringSetting unbanRequestNotePresets{
+        "/alpharino/unbanRequestNotePresets",
+        "Denied, hate speech\nDenied, ban evasion\nApproved"};
     QStringSetting messageTranslationTargetLanguage{
         "/moltorino/client/messageTranslationTargetLanguage", "en"};
     QStringSetting translationProvider{"/moltorino/client/translationProvider",
