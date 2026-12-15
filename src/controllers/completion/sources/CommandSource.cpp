@@ -204,7 +204,6 @@ const QSet<QString> &gqlModeratorQueueCommands()
         "/crossban",
         "/crossunban",
         "/rewardrequests",
-        "/unbanrequests",
     };
     return commands;
 }
@@ -500,6 +499,11 @@ bool shouldHideCommand(const CommandItem &item, bool hideUnavailable,
     }
 
     if (command == "/chatwarnings" && !hasCurrentAccountModRights)
+    {
+        return true;
+    }
+
+    if (command == "/unbanrequests" && !hasCurrentAccountModRights)
     {
         return true;
     }

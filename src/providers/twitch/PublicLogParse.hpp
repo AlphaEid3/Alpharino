@@ -43,6 +43,8 @@ struct ModLine {
     QDateTime at;
     bool isBan = false;
     int durationSeconds = 0;
+    /// Twitch `ban-reason` tag, when the archive included it.
+    QString reason;
 };
 
 struct Page {

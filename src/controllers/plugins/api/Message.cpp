@@ -148,6 +148,7 @@ void setLinkOn(MessageElement *el, const Link &link)
         case Link::UserInfo:
         case Link::UserWhisper:
         case Link::ReplyToMessage:
+        case Link::OpenUnbanRequest:
             break;
 
         case Link::None:

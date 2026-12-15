@@ -12,6 +12,7 @@
 
 #include <pajlada/signals/signal.hpp>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 
 #include <memory>
@@ -48,6 +49,10 @@ public:
     void reloadUsers();
     void load();
     void validateCurrentAccount(const QString &eventSubUserID = {});
+
+    /// True after a successful token check has recorded the granted scopes.
+    bool validatedScopesKnown() const;
+    bool currentTokenHasScope(const QString &scope) const;
 
     bool isLoggedIn() const;
 
@@ -87,6 +92,8 @@ private:
     bool validationInFlight_ = false;
     bool eventSubAuthFailed_ = false;
     QString lastValidationWarning_;
+    QStringList validatedScopes_;
+    bool scopesKnown_ = false;
 
     std::shared_ptr<TwitchAccount> currentUser_;
 

@@ -43,7 +43,7 @@
 #include "widgets/dialogs/ChatAutomationDialog.hpp"
 #include "widgets/dialogs/CrossBanDialog.hpp"
 #include "widgets/dialogs/ModerationReportDialog.hpp"
-#include "widgets/dialogs/UnbanRequestsDialog.hpp"
+#include "widgets/dialogs/UnbanRequestHelperDialog.hpp"
 #include "widgets/dialogs/VanityDialog.hpp"
 #if MOLTORINO_ENABLE_CHANNEL_POINT_REWARDS
 #    include "widgets/dialogs/RewardRequestQueueDialog.hpp"
@@ -1369,87 +1369,30 @@ QString unbanRequests(const CommandContext &ctx)
         return "";
     }
 
-    QString target(ctx.words.value(1));
-    if (target.isEmpty())
+    const bool preview = unbanRequestPreviewEnabled();
+    if (ctx.twitchChannel == nullptr || ctx.twitchChannel->isEmpty())
     {
-        if (ctx.channel->getType() == Channel::Type::Twitch &&
-            ctx.twitchChannel != nullptr && !ctx.twitchChannel->isEmpty())
+        if (!preview)
         {
-            target = ctx.twitchChannel->getName();
-        }
-        else
-        {
-            ctx.channel->addSystemMessage("Usage: /unbanrequests [channel]");
+            ctx.channel->addSystemMessage(
+                "Use /unbanrequests in a Twitch channel you moderate.");
             return "";
         }
-    }
-
-    stripChannelName(target);
-    target = target.trimmed().toLower();
-    if (target.isEmpty())
-    {
-        ctx.channel->addSystemMessage("Usage: /unbanrequests [channel]");
-        return "";
-    }
-    QString channelId;
-    if (ctx.twitchChannel != nullptr &&
-        target.compare(ctx.twitchChannel->getName(), Qt::CaseInsensitive) == 0)
-    {
-        channelId = ctx.twitchChannel->roomId();
-    }
-
-    const auto openQueue = [channel = ctx.channel,
-                            target](const QString &resolvedChannelId) {
-        QString error;
-        const auto auth = MoltorinoAuth::resolveModerationToken(
-            resolvedChannelId, target, &error);
-        if (!auth.hasToken())
-        {
-            channel->addSystemMessage(
-                error.isEmpty()
-                    ? MoltorinoAuth::authRequiredMessage("unban requests")
-                    : error);
-            return;
-        }
-        UnbanRequestsDialog::showDialog(
-            resolvedChannelId, target, channel,
-            &getApp()->getWindows()->getMainWindow());
-    };
-
-    if (!channelId.isEmpty())
-    {
-        openQueue(channelId);
+        showUnbanRequestHelper({}, {},
+                               &getApp()->getWindows()->getMainWindow());
         return "";
     }
 
-    QString readError;
-    const auto readAuth = MoltorinoAuth::resolveReadToken(&readError);
-    if (!readAuth.hasToken())
+    if (!preview && !ctx.twitchChannel->hasModRights())
     {
-        ctx.channel->addSystemMessage(readError);
+        ctx.channel->addSystemMessage(
+            "/unbanrequests is only available in channels you moderate.");
         return "";
     }
-    TwitchGql::getUserByLogin(
-        target, readAuth.token,
-        [channel = ctx.channel, target,
-         openQueue](std::optional<GqlUser> user) {
-            if (!user)
-            {
-                channel->addSystemMessage(
-                    QStringLiteral("Could not find Twitch channel %1.")
-                        .arg(target));
-                return;
-            }
-            openQueue(user->id);
-        },
-        [channel = ctx.channel, target](const QString &error) {
-            const auto normalized = MoltorinoAuth::normalizeAuthError(
-                "opening unban requests", error);
-            channel->addSystemMessage(
-                QStringLiteral("Could not open unban requests for #%1: %2")
-                    .arg(target, normalized));
-        });
 
+    showUnbanRequestHelper(ctx.twitchChannel->roomId(),
+                           ctx.twitchChannel->getName(),
+                           &getApp()->getWindows()->getMainWindow());
     return "";
 }
 

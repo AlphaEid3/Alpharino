@@ -231,6 +231,8 @@ std::optional<Page> parseMessagePage(const QByteArray &data, QString *error)
             {
                 line.durationSeconds = duration;
             }
+            line.reason = tagText(tags, "ban-reason");
+            line.reason.replace(QStringLiteral("\\s"), QStringLiteral(" "));
             page.moderation.push_back(std::move(line));
             continue;
         }

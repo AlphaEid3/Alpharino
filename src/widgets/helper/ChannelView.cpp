@@ -39,6 +39,7 @@
 #include "providers/tiktok/TikTokChannel.hpp"
 #include "providers/tiktok/TikTokChatServer.hpp"
 #include "providers/tiktok/TikTokMessageBuilder.hpp"
+#include "providers/translation/HoverTranslate.hpp"
 #include "providers/translation/Translator.hpp"
 #include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
@@ -69,6 +70,7 @@
 #include "widgets/dialogs/ModerationReportDialog.hpp"
 #include "widgets/dialogs/ReplyThreadPopup.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
+#include "widgets/dialogs/UnbanRequestHelperDialog.hpp"
 #include "widgets/dialogs/UserInfoPopup.hpp"
 #include "widgets/helper/ScrollbarHighlight.hpp"
 #include "widgets/helper/SearchPopup.hpp"
@@ -1842,6 +1844,107 @@ void ChannelView::hideTooltip()
     {
         this->tooltipWidget_->hide();
     }
+}
+
+void ChannelView::cancelHoverTranslation()
+{
+    ++this->hoverTranslateGeneration_;
+    this->hoverTranslateKey_.clear();
+}
+
+void ChannelView::presentHoverTranslation(const QString &language,
+                                          const QString &english,
+                                          bool englishSource, bool unavailable,
+                                          bool forced)
+{
+    if (!forced && (englishSource || (!unavailable && english.isEmpty())))
+    {
+        return;
+    }
+    QString text;
+    if (unavailable || english.isEmpty())
+    {
+        text = QStringLiteral("Translation unavailable");
+    }
+    else if (language.isEmpty())
+    {
+        text = english;
+    }
+    else
+    {
+        text = language + QLatin1Char('\n') + english;
+    }
+    auto *tooltipWidget = this->ensureTooltipWidget();
+    this->clearPendingLinkInfo();
+    tooltipWidget->setWordWrap(true);
+    tooltipWidget->setOne(TooltipEntry{
+        .image = nullptr,
+        .text = text,
+    });
+    tooltipWidget->moveTo(QCursor::pos() + QPoint(16, 16),
+                          widgets::BoundsChecking::CursorPosition);
+    tooltipWidget->show();
+}
+
+bool ChannelView::offerHoverTranslation(const MessagePtr &message,
+                                        bool textHover)
+{
+    if (!textHover || !getSettings()->translateNonEnglishOnHover)
+    {
+        if (!textHover)
+        {
+            this->cancelHoverTranslation();
+        }
+        return false;
+    }
+    if (message == nullptr ||
+        message->flags.hasAny(
+            {MessageFlag::System, MessageFlag::Whisper, MessageFlag::Timeout}))
+    {
+        this->cancelHoverTranslation();
+        return false;
+    }
+    const auto text = messageTextForTranslation(message);
+    if (!hoverTranslateWorthAsking(text))
+    {
+        this->cancelHoverTranslation();
+        return false;
+    }
+    const auto key = message->id.isEmpty() ? text : message->id;
+    if (const auto cached = cachedHoverTranslation(key))
+    {
+        if (cached->englishSource)
+        {
+            return false;
+        }
+        this->presentHoverTranslation(cached->language, cached->english,
+                                      cached->englishSource,
+                                      cached->unavailable, false);
+        return true;
+    }
+    if (this->hoverTranslateKey_ == key)
+    {
+        return false;
+    }
+    this->hoverTranslateKey_ = key;
+    const auto generation = ++this->hoverTranslateGeneration_;
+    QTimer::singleShot(400, this, [this, generation, key, text] {
+        if (generation != this->hoverTranslateGeneration_)
+        {
+            return;
+        }
+        requestHoverTranslation(
+            key, text, [this, generation](HoverTranslation result) {
+                if (generation != this->hoverTranslateGeneration_)
+                {
+                    return;
+                }
+                this->presentHoverTranslation(result.language, result.english,
+                                              result.englishSource,
+                                              result.unavailable, false);
+            });
+    });
+    return false;
 }
 
 void ChannelView::releaseTooltip()
@@ -6381,6 +6484,7 @@ void ChannelView::enterEvent(QEvent * /*event*/)
 
 void ChannelView::leaveEvent(QEvent * /*event*/)
 {
+    this->cancelHoverTranslation();
     this->hideTooltip();
     this->clearHoveredAnimation();
 
@@ -6484,6 +6588,7 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
     {
         this->clearHoveredAnimation();
         this->setCursor(Qt::ArrowCursor);
+        this->cancelHoverTranslation();
         this->hideTooltip();
         return;
     }
@@ -6618,9 +6723,15 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
         }
     }
 
-    if (tooltip.isEmpty() ||
-        (!isFragmentTooltip && !isPaintTooltip && isLinkValid && isNotEmote &&
-         !getSettings()->linkInfoTooltip))
+    const bool hoverTranslationShown =
+        this->offerHoverTranslation(layout->getMessagePtr(), tooltip.isEmpty());
+    if (hoverTranslationShown)
+    {
+        // The English tooltip is already visible.
+    }
+    else if (tooltip.isEmpty() ||
+             (!isFragmentTooltip && !isPaintTooltip && isLinkValid &&
+              isNotEmote && !getSettings()->linkInfoTooltip))
     {
         this->hideTooltip();
     }
@@ -7437,6 +7548,27 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
                 });
             translateAction->setEnabled(
                 !messageTextForTranslation(contextMessage).isEmpty());
+        }
+        if (getSettings()->translateNonEnglishOnHover &&
+            !messageTextForTranslation(contextMessage).isEmpty())
+        {
+            menu->addAction("Translate", [this, contextMessage] {
+                const auto text = messageTextForTranslation(contextMessage);
+                const auto key =
+                    contextMessage->id.isEmpty() ? text : contextMessage->id;
+                const auto generation = ++this->hoverTranslateGeneration_;
+                this->hoverTranslateKey_ = key;
+                requestHoverTranslation(
+                    key, text, [this, generation](HoverTranslation result) {
+                        if (generation != this->hoverTranslateGeneration_)
+                        {
+                            return;
+                        }
+                        this->presentHoverTranslation(
+                            result.language, result.english,
+                            result.englishSource, result.unavailable, true);
+                    });
+            });
         }
     }
 
@@ -8641,6 +8773,13 @@ void ChannelView::handleLinkClick(QMouseEvent *event, const Link &link,
 
         case Link::OpenAccountsPage: {
             SettingsDialog::showDialog(SettingsDialogPreference::Accounts);
+        }
+        break;
+
+        case Link::OpenUnbanRequest: {
+            const auto target = parseUnbanRequestLink(link.value);
+            showUnbanRequestHelper(target.channelId, target.channelLogin, this,
+                                   target.requestId);
         }
         break;
 

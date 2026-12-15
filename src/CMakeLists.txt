@@ -612,6 +612,8 @@ set(SOURCE_FILES
         providers/translation/TranslationCredentials.cpp
         providers/translation/TranslationRequest.cpp
         providers/translation/TranslationRequest.hpp
+        providers/translation/HoverTranslate.cpp
+        providers/translation/HoverTranslate.hpp
         providers/translation/Translator.cpp
         providers/translation/Translator.hpp
 
@@ -673,6 +675,8 @@ set(SOURCE_FILES
         providers/twitch/PubSubManager.cpp
         providers/twitch/PubSubManager.hpp
         providers/twitch/PubSubMessages.hpp
+        providers/twitch/UnbanRequestClient.cpp
+        providers/twitch/UnbanRequestClient.hpp
         providers/twitch/TwitchAccount.cpp
         providers/twitch/TwitchAccount.hpp
         providers/twitch/TwitchAccountManager.cpp
@@ -1053,6 +1057,8 @@ set(SOURCE_FILES
         widgets/dialogs/TikTokLoginPage.hpp
         widgets/dialogs/TranslationProviderDialog.cpp
         widgets/dialogs/TranslationProviderDialog.hpp
+        widgets/dialogs/UnbanRequestHelperDialog.cpp
+        widgets/dialogs/UnbanRequestHelperDialog.hpp
         widgets/dialogs/UnbanRequestsDialog.cpp
         widgets/dialogs/UnbanRequestsDialog.hpp
         widgets/dialogs/UpdateDialog.cpp

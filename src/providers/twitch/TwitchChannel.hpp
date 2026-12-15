@@ -951,6 +951,8 @@ private:
     QCache<QString, bool> recentFollows_{2048};
     eventsub::SubscriptionHandle activityFollowHandle_;
     eventsub::SubscriptionHandle eventSubChannelModerateHandle;
+    eventsub::SubscriptionHandle eventSubUnbanRequestCreateHandle;
+    eventsub::SubscriptionHandle eventSubUnbanRequestResolveHandle;
     eventsub::SubscriptionHandle eventSubAutomodMessageHoldHandle;
     eventsub::SubscriptionHandle eventSubAutomodMessageUpdateHandle;
     eventsub::SubscriptionHandle eventSubSuspiciousUserMessageHandle;

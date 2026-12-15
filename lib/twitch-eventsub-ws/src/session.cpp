@@ -249,6 +249,24 @@ const NotificationHandlers NOTIFICATION_HANDLERS{
             return boost::system::error_code{};
         },
     },
+    {
+        {"channel.unban_request.create", "1"},
+        [](const auto &metadata, const auto &jv, auto &listener) {
+            (void)metadata;
+            (void)jv;
+            (void)listener;
+            return boost::system::error_code{};
+        },
+    },
+    {
+        {"channel.unban_request.resolve", "1"},
+        [](const auto &metadata, const auto &jv, auto &listener) {
+            (void)metadata;
+            (void)jv;
+            (void)listener;
+            return boost::system::error_code{};
+        },
+    },
     // Add your new subscription types above this line
 };
 

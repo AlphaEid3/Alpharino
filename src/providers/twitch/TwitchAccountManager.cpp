@@ -102,6 +102,13 @@ void TwitchAccountManager::validateCurrentAccount(const QString &eventSubUserID)
                 return;
             }
 
+            this->validatedScopes_.clear();
+            for (const auto &scope : json["scopes"_L1].toArray())
+            {
+                this->validatedScopes_.push_back(scope.toString());
+            }
+            this->scopesKnown_ = true;
+
             const auto login = json["login"_L1].toString();
             if (!login.isEmpty() &&
                 login.compare(account->getUserName(), Qt::CaseInsensitive) != 0)
@@ -147,6 +154,8 @@ void TwitchAccountManager::validateCurrentAccount(const QString &eventSubUserID)
             }
             if (res.status() == 401)
             {
+                this->validatedScopes_.clear();
+                this->scopesKnown_ = false;
                 this->loginExpired.invoke();
                 this->showAccountWarning(
                     u"Your Twitch login for %1 is no longer valid. "
@@ -170,6 +179,16 @@ void TwitchAccountManager::validateCurrentAccount(const QString &eventSubUserID)
             }
         })
         .execute();
+}
+
+bool TwitchAccountManager::validatedScopesKnown() const
+{
+    return this->scopesKnown_;
+}
+
+bool TwitchAccountManager::currentTokenHasScope(const QString &scope) const
+{
+    return this->validatedScopes_.contains(scope);
 }
 
 void TwitchAccountManager::showAccountWarning(const QString &text,
@@ -267,6 +286,8 @@ const std::vector<QStringView> AUTH_SCOPES{
     u"moderator:manage:blocked_terms",
 
     u"moderator:manage:unban_requests",
+
+    u"moderator:read:unban_requests",
 
     u"moderator:read:moderators",
 

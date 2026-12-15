@@ -1008,6 +1008,8 @@ TwitchChannel::TwitchChannel(const QString &name, bool anonymous)
             this->activityFollowHandle_.reset();
             this->activityModerator_.clear();
             this->eventSubChannelModerateHandle.reset();
+            this->eventSubUnbanRequestCreateHandle.reset();
+            this->eventSubUnbanRequestResolveHandle.reset();
             this->eventSubAutomodMessageHoldHandle.reset();
             this->eventSubAutomodMessageUpdateHandle.reset();
             this->eventSubSuspiciousUserMessageHandle.reset();
@@ -4266,6 +4268,8 @@ void TwitchChannel::refreshPubSub()
 
     auto resetEventSubHandles = [this] {
         this->eventSubChannelModerateHandle.reset();
+        this->eventSubUnbanRequestCreateHandle.reset();
+        this->eventSubUnbanRequestResolveHandle.reset();
         this->eventSubAutomodMessageHoldHandle.reset();
         this->eventSubAutomodMessageUpdateHandle.reset();
         this->eventSubSuspiciousUserMessageHandle.reset();
@@ -4369,6 +4373,40 @@ void TwitchChannel::refreshPubSub()
                         },
                     },
             });
+        this->eventSubUnbanRequestCreateHandle =
+            getApp()->getEventSub()->subscribe(eventsub::SubscriptionRequest{
+                .subscriptionType = "channel.unban_request.create",
+                .subscriptionVersion = "1",
+                .ownerTwitchUserID = currentTwitchUserID,
+                .conditions =
+                    {
+                        {
+                            "broadcaster_user_id",
+                            roomId,
+                        },
+                        {
+                            "moderator_user_id",
+                            currentTwitchUserID,
+                        },
+                    },
+            });
+        this->eventSubUnbanRequestResolveHandle =
+            getApp()->getEventSub()->subscribe(eventsub::SubscriptionRequest{
+                .subscriptionType = "channel.unban_request.resolve",
+                .subscriptionVersion = "1",
+                .ownerTwitchUserID = currentTwitchUserID,
+                .conditions =
+                    {
+                        {
+                            "broadcaster_user_id",
+                            roomId,
+                        },
+                        {
+                            "moderator_user_id",
+                            currentTwitchUserID,
+                        },
+                    },
+            });
         this->eventSubAutomodMessageHoldHandle =
             getApp()->getEventSub()->subscribe(eventsub::SubscriptionRequest{
                 .subscriptionType = "automod.message.hold",
@@ -4444,6 +4482,8 @@ void TwitchChannel::refreshPubSub()
     else
     {
         this->eventSubChannelModerateHandle.reset();
+        this->eventSubUnbanRequestCreateHandle.reset();
+        this->eventSubUnbanRequestResolveHandle.reset();
         this->eventSubAutomodMessageHoldHandle.reset();
         this->eventSubAutomodMessageUpdateHandle.reset();
         this->eventSubSuspiciousUserMessageHandle.reset();

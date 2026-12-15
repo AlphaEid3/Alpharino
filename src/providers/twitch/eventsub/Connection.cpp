@@ -27,6 +27,7 @@
 #include "singletons/WindowManager.hpp"
 #include "util/Helpers.hpp"
 #include "util/PostToThread.hpp"
+#include "widgets/dialogs/UnbanRequestHelperDialog.hpp"
 
 #include <boost/json.hpp>
 #include <QDateTime>
@@ -185,10 +186,51 @@ void Connection::onSessionWelcome(
     this->sessionID = QString::fromStdString(payload.id);
 }
 
+QString eventSubString(const boost::json::object &object, const char *key)
+{
+    const auto *value = object.if_contains(key);
+    if (value == nullptr || !value->is_string())
+    {
+        return {};
+    }
+    return QString::fromStdString(std::string(value->as_string()));
+}
+
+void postUnbanRequestCreate(const boost::json::value &jv)
+{
+    if (!jv.is_object())
+    {
+        return;
+    }
+    const auto *event = jv.as_object().if_contains("event");
+    if (event == nullptr || !event->is_object())
+    {
+        return;
+    }
+    const auto &object = event->as_object();
+    const auto broadcasterId = eventSubString(object, "broadcaster_user_id");
+    const auto userLogin = eventSubString(object, "user_login");
+    const auto userName = eventSubString(object, "user_name");
+    const auto requestId = eventSubString(object, "id");
+    runInGuiThread([broadcasterId, userLogin, userName, requestId] {
+        addUnbanRequestNotice(broadcasterId, userLogin, userName, requestId);
+    });
+}
+
 void Connection::onNotification(const lib::messages::Metadata &metadata,
                                 const boost::json::value &jv)
 {
-    (void)metadata;
+    const auto type = metadata.subscriptionType.value_or("");
+    if (type == "channel.unban_request.create")
+    {
+        postUnbanRequestCreate(jv);
+        return;
+    }
+    if (type == "channel.unban_request.resolve")
+    {
+        return;
+    }
+
     auto jsonString = boost::json::serialize(jv);
     qCDebug(LOG) << "on notification: " << jsonString.c_str();
 }
