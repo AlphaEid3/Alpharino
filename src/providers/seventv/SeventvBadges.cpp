@@ -151,7 +151,21 @@ EmotePtr SeventvBadges::createBadge(const QString &id,
         return nullptr;
     }
 
-    return std::make_shared<const Emote>(std::move(emote));
+    auto shared = std::make_shared<const Emote>(std::move(emote));
+    // Kick off badge image downloads as soon as the definition arrives, so
+    // the badge is ready by the next message instead of waiting for layout.
+    runInGuiThread([shared] {
+        for (const auto &image :
+             {shared->images.getImage1(), shared->images.getImage2(),
+              shared->images.getImage3(), shared->images.getImage4()})
+        {
+            if (image && !image->isEmpty())
+            {
+                image->load();
+            }
+        }
+    });
+    return shared;
 }
 
 }  // namespace chatterino

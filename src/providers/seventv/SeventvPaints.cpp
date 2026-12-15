@@ -36,6 +36,9 @@ using namespace Qt::Literals::StringLiterals;
 constexpr std::chrono::minutes SEVENTV_PAINT_FRAME_CACHE_LIFETIME{4};
 constexpr int SEVENTV_PAINT_REQUEST_TIMEOUT_MS = 15000;
 constexpr std::chrono::milliseconds SEVENTV_PAINT_REQUEST_WATCHDOG{17000};
+/// Assigned / visible paint lookups jump the queue; allow more of them in flight
+/// so chat paints appear ahead of background badge-style bulk work.
+constexpr std::size_t SEVENTV_PAINT_MAX_CONCURRENT_REQUESTS = 4;
 
 const QUrl SEVENTV_GQL_URL(QStringLiteral("https://7tv.io/v3/gql"));
 
@@ -334,6 +337,15 @@ void SeventvPaints::addPaint(const QJsonObject &paintJson, bool updateExisting)
             }
         }
     }
+    // Start URL/image paints downloading immediately, not on first paint.
+    if (auto ready = this->getPaintByID(paintID))
+    {
+        postToThread(
+            [ready] {
+                ready->ensureLoaded();
+            },
+            &this->lifetimeGuard_);
+    }
     this->notifyPaintChanged(std::move(changedUsers), repaint);
     postToThread(
         [this, paintID] {
@@ -345,7 +357,9 @@ void SeventvPaints::addPaint(const QJsonObject &paintJson, bool updateExisting)
 
 void SeventvPaints::loadPaintByID(const QString &paintID, bool retry)
 {
-    this->loadPaintsByIDInternal({paintID}, retry, retry);
+    // Single-ID loads are for assigned / visible users — jump the queue so
+    // paints appear before slower bulk cosmetic work.
+    this->loadPaintsByIDInternal({paintID}, retry, true);
 }
 
 void SeventvPaints::loadPaintsByID(const QStringList &paintIDs, bool retry)
@@ -474,21 +488,29 @@ void SeventvPaints::enqueuePaintBatch(std::vector<PaintBatchItem> paints,
     {
         std::unique_lock lock(this->mutex_);
         PaintBatchRequest request{.paints = std::move(paints), .retry = retry};
+        const auto maxBatch = retry ? std::size_t{10} : std::size_t{50};
+        auto tryMergeInto = [&](PaintBatchRequest &queued) {
+            if (queued.retry != retry ||
+                queued.paints.size() + request.paints.size() > maxBatch)
+            {
+                return false;
+            }
+            queued.paints.insert(queued.paints.end(), request.paints.begin(),
+                                 request.paints.end());
+            return true;
+        };
         if (prioritize)
         {
-            this->pendingPaintBatches_.push_front(std::move(request));
+            // Keep priority batches coalesced so many assigned paints share
+            // one GQL round-trip instead of many one-ID requests.
+            if (this->pendingPaintBatches_.empty() ||
+                !tryMergeInto(this->pendingPaintBatches_.front()))
+            {
+                this->pendingPaintBatches_.push_front(std::move(request));
+            }
         }
-        else if (!this->pendingPaintBatches_.empty() &&
-                 this->pendingPaintBatches_.back().retry == retry &&
-                 this->pendingPaintBatches_.back().paints.size() +
-                         request.paints.size() <=
-                     (retry ? 10 : 50))
-        {
-            auto &queued = this->pendingPaintBatches_.back().paints;
-            queued.insert(queued.end(), request.paints.begin(),
-                          request.paints.end());
-        }
-        else
+        else if (this->pendingPaintBatches_.empty() ||
+                 !tryMergeInto(this->pendingPaintBatches_.back()))
         {
             this->pendingPaintBatches_.push_back(std::move(request));
         }
@@ -502,11 +524,11 @@ void SeventvPaints::enqueuePaintBatch(std::vector<PaintBatchItem> paints,
 
 void SeventvPaints::pumpPaintRequests()
 {
-    constexpr std::size_t MAX_CONCURRENT_REQUESTS = 2;
     std::vector<PaintBatchRequest> ready;
     {
         std::unique_lock lock(this->mutex_);
-        while (this->activePaintRequests_.size() < MAX_CONCURRENT_REQUESTS &&
+        while (this->activePaintRequests_.size() <
+                   SEVENTV_PAINT_MAX_CONCURRENT_REQUESTS &&
                !this->pendingPaintBatches_.empty())
         {
             auto request = std::move(this->pendingPaintBatches_.front());
@@ -917,11 +939,19 @@ void SeventvPaints::assignPaintToUsers(
     }
 
     this->notifyPaintChanged(std::move(changedUsers));
-    if (!this->getPaintByID(normalizedPaintID))
+    if (auto paint = this->getPaintByID(normalizedPaintID))
     {
-        QTimer::singleShot(0, &this->lifetimeGuard_, [this, normalizedPaintID] {
-            this->loadPaintByID(normalizedPaintID);
-        });
+        postToThread(
+            [paint] {
+                paint->ensureLoaded();
+            },
+            &this->lifetimeGuard_);
+    }
+    else
+    {
+        // Fetch immediately (prioritized) so assigned paints don't wait a tick
+        // behind badge fetches or other deferred work.
+        this->loadPaintByID(normalizedPaintID);
     }
 }
 
