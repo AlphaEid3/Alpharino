@@ -423,6 +423,11 @@ public:
         const QString &oauthToken,
         std::function<void(GqlUnbanRequestUserContext)> successCallback,
         std::function<void(const QString &)> failureCallback);
+    static void getViewerCardModerationCounts(
+        const QString &channelId, const QString &userId,
+        const QString &oauthToken,
+        std::function<void(int timeoutCount, int banCount)> successCallback,
+        std::function<void(const QString &)> failureCallback);
     static void getModeratorComments(
         const QString &channelId, const QString &userId, const QString &cursor,
         const QString &oauthToken,

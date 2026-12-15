@@ -64,6 +64,8 @@ set(test_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/InputHighlighter.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/BalancedResolverResults.cpp
 
+    ${CMAKE_CURRENT_LIST_DIR}/src/PublicLogArchive.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/ModerationHistory.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/lib/Snapshot.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/lib/Snapshot.hpp
     # Add your new file above this line!

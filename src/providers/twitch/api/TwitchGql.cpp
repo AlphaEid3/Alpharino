@@ -3188,6 +3188,77 @@ void TwitchGql::getUnbanRequestUserContext(
         .execute();
 }
 
+void TwitchGql::getViewerCardModerationCounts(
+    const QString &channelId, const QString &userId, const QString &oauthToken,
+    std::function<void(int timeoutCount, int banCount)> successCallback,
+    std::function<void(const QString &)> failureCallback)
+{
+    static const char *query = R"(
+        query AlpharinoViewerCardModerationCounts(
+            $channelID: ID!
+            $targetID: ID!
+        ) {
+            viewerCardModLogs(channelID: $channelID, targetID: $targetID) {
+                bans: targetedActions(first: 1, type: BAN) {
+                    ... on ModLogsTargetedActionsConnection {
+                        count
+                    }
+                }
+                timeouts: targetedActions(first: 1, type: TIMEOUT) {
+                    ... on ModLogsTargetedActionsConnection {
+                        count
+                    }
+                }
+            }
+        }
+    )";
+
+    QJsonObject variables;
+    variables.insert(QStringLiteral("channelID"), channelId);
+    variables.insert(QStringLiteral("targetID"), userId);
+
+    makeInlineGqlRequest(query, variables, oauthToken)
+        .onSuccess([successCallback,
+                    failureCallback](const NetworkResult &result) {
+            const auto root = result.parseJsonValue();
+            if (root.isUndefined() || root.isNull())
+            {
+                failureCallback("Failed to parse GQL response");
+                return;
+            }
+            const auto gqlError = extractFirstGqlErrorMessage(root);
+            if (!gqlError.isEmpty())
+            {
+                failureCallback("Twitch API Error: " + gqlError);
+                return;
+            }
+
+            const auto logs = payloadDataObject(root)
+                                  .value(QStringLiteral("viewerCardModLogs"))
+                                  .toObject();
+            const auto bans = logs.value(QStringLiteral("bans")).toObject();
+            const auto timeouts =
+                logs.value(QStringLiteral("timeouts")).toObject();
+            if (bans.value(QStringLiteral("__typename"))
+                    .toString()
+                    .endsWith(QStringLiteral("Error")) ||
+                timeouts.value(QStringLiteral("__typename"))
+                    .toString()
+                    .endsWith(QStringLiteral("Error")))
+            {
+                failureCallback(QStringLiteral(
+                    "Timeout and ban counts are unavailable"));
+                return;
+            }
+            successCallback(timeouts.value(QStringLiteral("count")).toInt(0),
+                            bans.value(QStringLiteral("count")).toInt(0));
+        })
+        .onError([failureCallback](const NetworkResult &result) {
+            failureCallback("Network Error: " + result.formatError());
+        })
+        .execute();
+}
+
 void TwitchGql::getModeratorComments(
     const QString &channelId, const QString &userId, const QString &cursor,
     const QString &oauthToken,

@@ -18,6 +18,7 @@
 #include <QSize>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include <chrono>
 #include <cstdint>
@@ -153,6 +154,16 @@ private:
     void maybeLoadMoreUsercardMessagesFromScroll();
     void fetchMoreUsercardMessages(int emptyPageSkipsLeft,
                                    bool enableLazyLoadOnSuccess);
+    void beginPublicLogFallback(int emptyPageSkipsLeft,
+                                bool enableLazyLoadOnSuccess);
+    void fetchPublicUsercardMessages(int emptyPageSkipsLeft,
+                                     bool enableLazyLoadOnSuccess);
+    void requestFirstChannelMessage();
+    void applyFirstChannelMessage(const QDateTime &at, const QString &text);
+    void noteModLogFirstMessage();
+    void refreshModerationHistoryLine();
+    void requestModLogCounts();
+    QString loadMoreMessagesTooltip(bool loading) const;
     void updateNotes();
     void refreshSevenTVUserButtonVisibility();
     void resetNameHistory();
@@ -279,6 +290,30 @@ private:
     bool usercardMessagesHasNextPage_ = true;
     bool usercardMessagesLazyLoadEnabled_ = false;
     bool usercardMessagesAuthRequired_ = false;
+    enum class UsercardHistorySource {
+        ModLogs,
+        PublicLogs,
+    };
+    UsercardHistorySource usercardHistorySource_ =
+        UsercardHistorySource::ModLogs;
+    QString usercardMessagesTerminal_;
+    bool usercardModLogMessagesAdded_ = false;
+    struct UsercardLogMonth {
+        int year = 0;
+        int month = 0;
+    };
+    QVector<UsercardLogMonth> usercardPublicMonths_;
+    int usercardPublicMonthIndex_ = 0;
+    int usercardPublicOffset_ = 0;
+    bool usercardPublicMonthsReady_ = false;
+    QString usercardPublicLastEdge_;
+    int modLogTimeoutCount_ = -1;
+    int modLogBanCount_ = -1;
+    bool modLogCountsRequested_ = false;
+    bool historyRefreshQueued_ = false;
+    uint64_t firstMessageGeneration_ = 0;
+    bool firstMessageRequested_ = false;
+    QDateTime firstMessageAt_;
 
     QString kickUserSlug_;
     QPointer<QWidget> moderationReasonPopup_;
@@ -334,6 +369,8 @@ private:
         Label *pronounsLabel = nullptr;
         Label *followerCountLabel = nullptr;
         Label *createdDateLabel = nullptr;
+        Label *firstMessageLabel = nullptr;
+        Label *moderationHistoryLabel = nullptr;
         Label *userIDLabel = nullptr;
         QLabel *bannedAvatarLabel = nullptr;
         QWidget *followageRow = nullptr;

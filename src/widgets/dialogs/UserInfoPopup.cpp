@@ -47,6 +47,8 @@
 #include "providers/tiktok/TikTokEmotes.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/api/TwitchGql.hpp"
+#include "providers/twitch/ModerationHistory.hpp"
+#include "providers/twitch/PublicLogArchive.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchBadge.hpp"
 #include "providers/twitch/TwitchBadges.hpp"
@@ -123,6 +125,7 @@
 #include <QMovie>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPalette>
 #include <QPointer>
 #include <QPushButton>
 #include <QSet>
@@ -1792,6 +1795,104 @@ QString hashUrl(const QString &url)
     return hashBytes.toHex();
 }
 
+void applyMutedUsercardLabel(Label *label)
+{
+    if (label == nullptr)
+    {
+        return;
+    }
+    auto palette = label->palette();
+    palette.setColor(QPalette::WindowText, QColor(QStringLiteral("#aaa")));
+    label->setPalette(palette);
+}
+
+bool shouldFallBackToPublicLogs(const QString &error)
+{
+    const auto lowered = error.toLower();
+    if (lowered.contains(QStringLiteral("permission")) ||
+        lowered.contains(QStringLiteral("forbidden")) ||
+        lowered.contains(QStringLiteral("not authorized")) ||
+        lowered.contains(QStringLiteral("not a moderator")) ||
+        lowered.contains(QStringLiteral("must be a moderator")) ||
+        lowered.contains(QStringLiteral("do not have")) ||
+        lowered.contains(QStringLiteral("403")) ||
+        lowered.contains(QStringLiteral("integrity")))
+    {
+        return true;
+    }
+    const auto normalized = MoltorinoAuth::normalizeAuthError(
+        QStringLiteral("loading older messages"), error);
+    return normalized != error;
+}
+
+QString formatModerationDuration(int seconds)
+{
+    if (seconds <= 0)
+    {
+        return {};
+    }
+    if (seconds % 86400 == 0)
+    {
+        return QString::number(seconds / 86400) + QLatin1Char('d');
+    }
+    if (seconds % 3600 == 0)
+    {
+        return QString::number(seconds / 3600) + QLatin1Char('h');
+    }
+    if (seconds % 60 == 0)
+    {
+        return QString::number(seconds / 60) + QLatin1Char('m');
+    }
+    return QString::number(seconds) + QLatin1Char('s');
+}
+
+struct FirstChannelMessage
+{
+    bool found = false;
+    QString text;
+    QDateTime at;
+};
+
+QHash<QString, FirstChannelMessage> &firstChannelMessageCache()
+{
+    static QHash<QString, FirstChannelMessage> cache;
+    return cache;
+}
+
+QString firstChannelMessageKey(const QString &channel, const QString &user)
+{
+    return channel.trimmed().toLower() + QLatin1Char('\n') +
+           user.trimmed().toLower();
+}
+
+class TooltipClickFilter : public QObject
+{
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::MouseButtonRelease)
+        {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton)
+            {
+                if (auto *widget = qobject_cast<QWidget *>(watched))
+                {
+                    const auto tip = widget->toolTip();
+                    if (!tip.isEmpty())
+                    {
+                        QToolTip::showText(mouse->globalPosition().toPoint(),
+                                           tip, widget);
+                    }
+                }
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+
 }  // namespace
 
 namespace chatterino {
@@ -2282,6 +2383,19 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                 .assign(&this->ui_.followerCountLabel);
             vbox.emplace<Label>(TEXT_CREATED.arg(""))
                 .assign(&this->ui_.createdDateLabel);
+            vbox.emplace<Label>("", FontStyle::UiMedium)
+                .assign(&this->ui_.firstMessageLabel);
+            this->ui_.firstMessageLabel->setShouldElide(true);
+            this->ui_.firstMessageLabel->setSizePolicy(QSizePolicy::Expanding,
+                                                       QSizePolicy::Preferred);
+            this->ui_.firstMessageLabel->hide();
+            applyMutedUsercardLabel(this->ui_.firstMessageLabel);
+            vbox.emplace<Label>("").assign(&this->ui_.moderationHistoryLabel);
+            this->ui_.moderationHistoryLabel->hide();
+            this->ui_.moderationHistoryLabel->setCursor(Qt::PointingHandCursor);
+            applyMutedUsercardLabel(this->ui_.moderationHistoryLabel);
+            this->ui_.moderationHistoryLabel->installEventFilter(
+                new TooltipClickFilter(this->ui_.moderationHistoryLabel));
             vbox.emplace<Label>("").assign(&this->ui_.lastLiveLabel);
             vbox->addWidget(paintButton);
             createUsercardColorRow(vbox, &this->ui_.userColorRow,
@@ -2675,6 +2789,8 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
     this->updateUsercardStatusIcons();
     std::ignore = this->userStateChanged_.connect([this] {
         this->updateLoadMoreMessagesButton();
+        this->requestModLogCounts();
+        this->refreshModerationHistoryLine();
     });
     std::ignore = this->userStateChanged_.connect([this] {
         this->updateModeratorCommentsAvailability();
@@ -4334,6 +4450,10 @@ void UserInfoPopup::updateLatestMessages()
                     this->updateUsercardMessagesVisibility();
                 }
             }));
+
+    this->requestFirstChannelMessage();
+    this->refreshModerationHistoryLine();
+    this->requestModLogCounts();
 }
 
 void UserInfoPopup::updateUsercardMessagesVisibility()
@@ -4354,6 +4474,10 @@ void UserInfoPopup::updateUsercardMessagesVisibility()
     {
         noMessagesText =
             QStringLiteral("Connect a moderator account for older messages");
+    }
+    else if (!this->usercardMessagesTerminal_.isEmpty())
+    {
+        noMessagesText = this->usercardMessagesTerminal_;
     }
     else if (!this->usercardMessagesError_.isEmpty())
     {
@@ -4383,13 +4507,39 @@ void UserInfoPopup::updateUsercardMessagesVisibility()
 void UserInfoPopup::resetUsercardMessageLoader()
 {
     ++this->usercardMessagesRequestGeneration_;
+    ++this->firstMessageGeneration_;
     this->usercardMessagesCursor_.clear();
     this->usercardMessagesError_.clear();
+    this->usercardMessagesTerminal_.clear();
     this->usercardMessagesLoading_ = false;
     this->usercardMessagesHasNextPage_ = true;
     this->usercardMessagesLazyLoadEnabled_ =
         getSettings()->alwaysLoadMoreUsercardMessages;
     this->usercardMessagesAuthRequired_ = false;
+    this->usercardHistorySource_ = UsercardHistorySource::ModLogs;
+    this->usercardModLogMessagesAdded_ = false;
+    this->usercardPublicMonths_.clear();
+    this->usercardPublicMonthIndex_ = 0;
+    this->usercardPublicOffset_ = 0;
+    this->usercardPublicMonthsReady_ = false;
+    this->usercardPublicLastEdge_.clear();
+    this->modLogTimeoutCount_ = -1;
+    this->modLogBanCount_ = -1;
+    this->modLogCountsRequested_ = false;
+    this->firstMessageRequested_ = false;
+    this->firstMessageAt_ = {};
+    if (this->ui_.firstMessageLabel != nullptr)
+    {
+        this->ui_.firstMessageLabel->hide();
+        this->ui_.firstMessageLabel->setText({});
+        this->ui_.firstMessageLabel->setToolTip({});
+    }
+    if (this->ui_.moderationHistoryLabel != nullptr)
+    {
+        this->ui_.moderationHistoryLabel->hide();
+        this->ui_.moderationHistoryLabel->setText({});
+        this->ui_.moderationHistoryLabel->setToolTip({});
+    }
     this->usercardMessagesChannel_.reset();
     this->refreshConnection_.reset();
     this->usercardMessageReplacementConnection_.reset();
@@ -4426,9 +4576,20 @@ void UserInfoPopup::updateLoadMoreMessagesButton()
         return;
     }
 
-    const bool canLoad = getSettings()->showUsercardLoadMoreMessagesButton &&
-                         this->canLoadMoreUsercardMessages() &&
-                         this->usercardMessagesHasNextPage_ &&
+    const bool allowed = getSettings()->showUsercardLoadMoreMessagesButton &&
+                         this->canLoadMoreUsercardMessages();
+    if (!this->usercardMessagesTerminal_.isEmpty())
+    {
+        const bool hasMessages = this->usercardMessagesChannel_ &&
+                                 this->usercardMessagesChannel_->hasMessages();
+        button->setVisible(allowed && hasMessages);
+        button->setEnabled(false);
+        button->setText(this->usercardMessagesTerminal_);
+        button->setToolTip(this->usercardMessagesTerminal_);
+        return;
+    }
+
+    const bool canLoad = allowed && this->usercardMessagesHasNextPage_ &&
                          !this->usercardMessagesLazyLoadEnabled_;
     button->setVisible(canLoad);
     button->setEnabled(canLoad && !this->usercardMessagesLoading_);
@@ -4436,7 +4597,7 @@ void UserInfoPopup::updateLoadMoreMessagesButton()
     if (this->usercardMessagesLoading_)
     {
         button->setText("Loading messages...");
-        button->setToolTip("Loading older messages from Twitch mod logs");
+        button->setToolTip(this->loadMoreMessagesTooltip(true));
     }
     else
     {
@@ -4444,9 +4605,25 @@ void UserInfoPopup::updateLoadMoreMessagesButton()
                             ? "Load more messages"
                             : "Try again");
         button->setToolTip(this->usercardMessagesError_.isEmpty()
-                               ? "Load older messages from Twitch mod logs"
+                               ? this->loadMoreMessagesTooltip(false)
                                : this->usercardMessagesError_);
     }
+}
+
+QString UserInfoPopup::loadMoreMessagesTooltip(bool loading) const
+{
+    const bool publicLogs =
+        this->usercardHistorySource_ == UsercardHistorySource::PublicLogs;
+    if (loading)
+    {
+        return publicLogs ? QStringLiteral(
+                                "Loading older messages from public logs")
+                          : QStringLiteral(
+                                "Loading older messages from Twitch mod logs");
+    }
+    return publicLogs
+               ? QStringLiteral("Load older messages from public logs")
+               : QStringLiteral("Load older messages from Twitch mod logs");
 }
 
 void UserInfoPopup::maybeStartUsercardMessageAutoLoad()
@@ -4520,19 +4697,21 @@ void UserInfoPopup::fetchMoreUsercardMessages(int emptyPageSkipsLeft,
         return;
     }
 
+    if (this->usercardHistorySource_ == UsercardHistorySource::PublicLogs ||
+        this->userId_.isEmpty())
+    {
+        this->beginPublicLogFallback(emptyPageSkipsLeft,
+                                     enableLazyLoadOnSuccess);
+        return;
+    }
+
     QString authError;
     const auto auth = MoltorinoAuth::resolveModerationToken(
         twitchChannel->roomId(), twitchChannel->getName(), &authError);
     if (!auth.hasToken() || (auth.legacy && !twitchChannel->hasModRights()))
     {
-        this->usercardMessagesError_ =
-            authError.isEmpty()
-                ? MoltorinoAuth::authRequiredMessage("loading older messages")
-                : authError;
-        this->usercardMessagesAuthRequired_ = true;
-        this->usercardMessagesLazyLoadEnabled_ = false;
-        this->usercardMessagesLoading_ = false;
-        this->updateUsercardMessagesVisibility();
+        this->beginPublicLogFallback(emptyPageSkipsLeft,
+                                     enableLazyLoadOnSuccess);
         return;
     }
 
@@ -4601,6 +4780,285 @@ void UserInfoPopup::fetchMoreUsercardMessages(int emptyPageSkipsLeft,
                     oldestUsercardMessageDate(self->usercardMessagesChannel_);
                 self->usercardMessagesChannel_->addMessagesAtStart(
                     withUsercardDateSeparators(messages, newerDate));
+                self->usercardModLogMessagesAdded_ = true;
+                if (enableLazyLoadOnSuccess)
+                {
+                    self->usercardMessagesLazyLoadEnabled_ = true;
+                }
+                self->usercardMessagesLoading_ = false;
+                self->usercardMessagesError_.clear();
+                self->usercardMessagesAuthRequired_ = false;
+                if (!self->usercardMessagesHasNextPage_)
+                {
+                    self->noteModLogFirstMessage();
+                }
+                self->updateUsercardMessagesVisibility();
+                QTimer::singleShot(0, self.data(), [self] {
+                    if (self)
+                    {
+                        self->maybeLoadMoreUsercardMessagesFromScroll();
+                    }
+                });
+                return;
+            }
+
+            if (self->usercardMessagesHasNextPage_ && emptyPageSkipsLeft > 0)
+            {
+                self->fetchMoreUsercardMessages(emptyPageSkipsLeft - 1,
+                                                enableLazyLoadOnSuccess);
+                return;
+            }
+
+            if (!self->usercardMessagesHasNextPage_ &&
+                !self->usercardModLogMessagesAdded_)
+            {
+                self->beginPublicLogFallback(emptyPageSkipsLeft,
+                                             enableLazyLoadOnSuccess);
+                return;
+            }
+
+            self->usercardMessagesLoading_ = false;
+            self->updateUsercardMessagesVisibility();
+        },
+        [self, generation, emptyPageSkipsLeft,
+         enableLazyLoadOnSuccess](const QString &error) {
+            if (!self || generation != self->usercardMessagesRequestGeneration_)
+            {
+                return;
+            }
+
+            qCWarning(chatterinoWidget)
+                << "Failed to load usercard messages:" << error;
+            if (!self->usercardModLogMessagesAdded_ &&
+                shouldFallBackToPublicLogs(error))
+            {
+                self->beginPublicLogFallback(emptyPageSkipsLeft,
+                                             enableLazyLoadOnSuccess);
+                return;
+            }
+            const auto normalized = MoltorinoAuth::normalizeAuthError(
+                "loading older messages", error);
+            self->usercardMessagesError_ = normalized;
+            self->usercardMessagesAuthRequired_ = normalized != error;
+            self->usercardMessagesLazyLoadEnabled_ = false;
+            self->usercardMessagesLoading_ = false;
+            self->updateUsercardMessagesVisibility();
+        });
+}
+
+void UserInfoPopup::beginPublicLogFallback(int emptyPageSkipsLeft,
+                                           bool enableLazyLoadOnSuccess)
+{
+    this->usercardHistorySource_ = UsercardHistorySource::PublicLogs;
+    this->usercardMessagesAuthRequired_ = false;
+    this->usercardMessagesError_.clear();
+    this->usercardMessagesTerminal_.clear();
+    this->usercardMessagesLoading_ = true;
+    this->updateUsercardMessagesVisibility();
+    this->fetchPublicUsercardMessages(std::max(emptyPageSkipsLeft, 6),
+                                      enableLazyLoadOnSuccess);
+}
+
+void UserInfoPopup::fetchPublicUsercardMessages(int emptyPageSkipsLeft,
+                                                bool enableLazyLoadOnSuccess)
+{
+    auto *twitchChannel =
+        dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
+    if (twitchChannel == nullptr || this->userName_.isEmpty())
+    {
+        this->usercardMessagesLoading_ = false;
+        this->usercardMessagesHasNextPage_ = false;
+        this->usercardMessagesTerminal_ =
+            QStringLiteral("No public logs for this channel");
+        this->updateUsercardMessagesVisibility();
+        return;
+    }
+
+    const auto generation = this->usercardMessagesRequestGeneration_;
+    const auto channelName = twitchChannel->getName();
+    const auto userName = this->userName_;
+    const QPointer<UserInfoPopup> self(this);
+    const auto fail = [self, generation](public_logs::Status status,
+                                         QString message) {
+        if (!self || generation != self->usercardMessagesRequestGeneration_)
+        {
+            return;
+        }
+        self->usercardMessagesLoading_ = false;
+        self->usercardMessagesLazyLoadEnabled_ = false;
+        if (status == public_logs::Status::NotLogged)
+        {
+            self->usercardMessagesHasNextPage_ = false;
+            self->usercardMessagesError_.clear();
+            self->usercardMessagesTerminal_ =
+                QStringLiteral("No public logs for this channel");
+        }
+        else
+        {
+            self->usercardMessagesTerminal_.clear();
+            self->usercardMessagesError_ =
+                message.isEmpty()
+                    ? QStringLiteral("Public logs couldn't be loaded.")
+                    : message;
+        }
+        self->updateUsercardMessagesVisibility();
+    };
+
+    if (!this->usercardPublicMonthsReady_)
+    {
+        public_logs::loadMonths(
+            channelName, userName,
+            [self, generation, emptyPageSkipsLeft,
+             enableLazyLoadOnSuccess](QVector<public_logs::Month> months) {
+                if (!self ||
+                    generation != self->usercardMessagesRequestGeneration_)
+                {
+                    return;
+                }
+                self->usercardPublicMonths_.clear();
+                self->usercardPublicMonths_.reserve(months.size());
+                for (const auto &month : months)
+                {
+                    self->usercardPublicMonths_.push_back(
+                        {month.year, month.month});
+                }
+                self->usercardPublicMonthIndex_ = 0;
+                self->usercardPublicOffset_ = 0;
+                self->usercardPublicLastEdge_.clear();
+                self->usercardPublicMonthsReady_ = true;
+                if (self->usercardPublicMonths_.isEmpty())
+                {
+                    self->usercardMessagesLoading_ = false;
+                    self->usercardMessagesHasNextPage_ = false;
+                    self->usercardMessagesError_.clear();
+                    self->usercardMessagesTerminal_ =
+                        QStringLiteral("No public logs for this channel");
+                    self->updateUsercardMessagesVisibility();
+                    return;
+                }
+                self->fetchPublicUsercardMessages(emptyPageSkipsLeft,
+                                                  enableLazyLoadOnSuccess);
+            },
+            fail);
+        return;
+    }
+
+    if (this->usercardPublicMonthIndex_ >= this->usercardPublicMonths_.size())
+    {
+        this->usercardMessagesHasNextPage_ = false;
+        this->usercardMessagesLoading_ = false;
+        this->updateUsercardMessagesVisibility();
+        return;
+    }
+
+    const auto month =
+        this->usercardPublicMonths_.at(this->usercardPublicMonthIndex_);
+    public_logs::loadPage(
+        channelName, userName, {month.year, month.month},
+        this->usercardPublicOffset_, public_logs::kPageLimit, true,
+        [self, generation, channelName, userName, emptyPageSkipsLeft,
+         enableLazyLoadOnSuccess](public_logs::Page page) {
+            if (!self || generation != self->usercardMessagesRequestGeneration_)
+            {
+                return;
+            }
+
+            for (const auto &line : page.moderation)
+            {
+                if (line.login.compare(userName, Qt::CaseInsensitive) != 0)
+                {
+                    continue;
+                }
+                moderation_history::Event event;
+                event.login = line.login;
+                event.userId = line.userId;
+                event.channel =
+                    line.channel.isEmpty() ? channelName : line.channel;
+                event.channelId = line.channelId;
+                event.kind = line.isBan ? moderation_history::Kind::Ban
+                                        : moderation_history::Kind::Timeout;
+                event.durationSeconds =
+                    line.isBan ? -1 : line.durationSeconds;
+                event.at = line.at;
+                event.source = QStringLiteral("public-logs");
+                moderation_history::record(std::move(event));
+            }
+            self->refreshModerationHistoryLine();
+
+            if (page.returned > 0 && !page.edge.isEmpty() &&
+                page.edge == self->usercardPublicLastEdge_)
+            {
+                self->usercardMessagesHasNextPage_ = false;
+                self->usercardMessagesLoading_ = false;
+                self->updateUsercardMessagesVisibility();
+                return;
+            }
+
+            const bool monthDone = page.returned < public_logs::kPageLimit;
+            if (monthDone)
+            {
+                ++self->usercardPublicMonthIndex_;
+                self->usercardPublicOffset_ = 0;
+                self->usercardPublicLastEdge_.clear();
+            }
+            else
+            {
+                self->usercardPublicOffset_ += page.returned;
+                self->usercardPublicLastEdge_ = page.edge;
+            }
+            self->usercardMessagesHasNextPage_ =
+                self->usercardPublicMonthIndex_ <
+                self->usercardPublicMonths_.size();
+
+            if (!self->usercardMessagesChannel_)
+            {
+                self->usercardMessagesChannel_ =
+                    std::make_shared<TwitchChannel>(channelName);
+                self->ui_.latestMessages->setChannel(
+                    self->usercardMessagesChannel_);
+                self->ui_.latestMessages->setSourceChannel(
+                    self->underlyingChannel_);
+            }
+
+            const auto oldestLoadedMessage =
+                oldestUsercardMessageTime(self->usercardMessagesChannel_);
+            std::vector<MessagePtr> messages;
+            auto *renderChannel =
+                dynamic_cast<TwitchChannel *>(self->underlyingChannel_.get());
+            for (auto it = page.messages.crbegin(); it != page.messages.crend();
+                 ++it)
+            {
+                if (oldestLoadedMessage.isValid() && it->sentAt.isValid() &&
+                    it->sentAt >= oldestLoadedMessage)
+                {
+                    continue;
+                }
+                if (self->usercardMessagesChannel_->findMessageByID(it->id))
+                {
+                    continue;
+                }
+
+                GqlUsercardMessage gql;
+                gql.id = it->id;
+                gql.senderId =
+                    it->userId.isEmpty() ? self->userId_ : it->userId;
+                gql.senderLogin = it->login;
+                gql.senderDisplayName = it->displayName;
+                gql.senderColor = it->color;
+                gql.senderBadges = it->badges;
+                gql.text = it->text;
+                gql.sentAt =
+                    it->sentAt.toUTC().toString(Qt::ISODateWithMs);
+                messages.push_back(makeUsercardModLogMessage(
+                    gql, renderChannel, channelName, self->userId_));
+            }
+
+            if (!messages.empty())
+            {
+                const auto newerDate =
+                    oldestUsercardMessageDate(self->usercardMessagesChannel_);
+                self->usercardMessagesChannel_->addMessagesAtStart(
+                    withUsercardDateSeparators(messages, newerDate));
                 if (enableLazyLoadOnSuccess)
                 {
                     self->usercardMessagesLazyLoadEnabled_ = true;
@@ -4620,29 +5078,375 @@ void UserInfoPopup::fetchMoreUsercardMessages(int emptyPageSkipsLeft,
 
             if (self->usercardMessagesHasNextPage_ && emptyPageSkipsLeft > 0)
             {
-                self->fetchMoreUsercardMessages(emptyPageSkipsLeft - 1,
-                                                enableLazyLoadOnSuccess);
+                self->fetchPublicUsercardMessages(emptyPageSkipsLeft - 1,
+                                                  enableLazyLoadOnSuccess);
                 return;
             }
 
             self->usercardMessagesLoading_ = false;
             self->updateUsercardMessagesVisibility();
         },
-        [self, generation](const QString &error) {
-            if (!self || generation != self->usercardMessagesRequestGeneration_)
+        fail);
+}
+
+void UserInfoPopup::requestFirstChannelMessage()
+{
+    if (this->firstMessageRequested_ || this->isKick_ || this->isYouTube_ ||
+        this->isTikTok_ || this->userName_.isEmpty())
+    {
+        return;
+    }
+    auto *twitchChannel =
+        dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
+    if (twitchChannel == nullptr)
+    {
+        return;
+    }
+
+    this->firstMessageRequested_ = true;
+    const auto channelName = twitchChannel->getName();
+    const auto userName = this->userName_;
+    const auto key = firstChannelMessageKey(channelName, userName);
+    if (const auto it = firstChannelMessageCache().constFind(key);
+        it != firstChannelMessageCache().cend())
+    {
+        if (it->found)
+        {
+            this->applyFirstChannelMessage(it->at, it->text);
+        }
+        return;
+    }
+
+    const auto generation = this->firstMessageGeneration_;
+    const QPointer<UserInfoPopup> self(this);
+    public_logs::loadMonths(
+        channelName, userName,
+        [self, generation, key, channelName,
+         userName](QVector<public_logs::Month> months) {
+            if (!self || generation != self->firstMessageGeneration_)
             {
                 return;
             }
+            if (months.isEmpty())
+            {
+                firstChannelMessageCache().insert(key, {});
+                return;
+            }
+            const auto oldest = months.back();
+            public_logs::loadPage(
+                channelName, userName, oldest, 0, 40, false,
+                [self, generation, key](public_logs::Page page) {
+                    if (!self || generation != self->firstMessageGeneration_)
+                    {
+                        return;
+                    }
+                    const public_logs::ChatLine *chosen = nullptr;
+                    for (const auto &line : page.messages)
+                    {
+                        if (chosen == nullptr || line.sentAt < chosen->sentAt)
+                        {
+                            chosen = &line;
+                        }
+                    }
+                    for (const auto &line : page.moderation)
+                    {
+                        moderation_history::Event event;
+                        event.login = line.login;
+                        event.userId = line.userId;
+                        event.channel = line.channel;
+                        event.channelId = line.channelId;
+                        event.kind = line.isBan
+                                         ? moderation_history::Kind::Ban
+                                         : moderation_history::Kind::Timeout;
+                        event.durationSeconds =
+                            line.isBan ? -1 : line.durationSeconds;
+                        event.at = line.at;
+                        event.source = QStringLiteral("public-logs");
+                        moderation_history::record(std::move(event));
+                    }
+                    self->refreshModerationHistoryLine();
+                    if (chosen == nullptr)
+                    {
+                        firstChannelMessageCache().insert(key, {});
+                        return;
+                    }
+                    self->applyFirstChannelMessage(chosen->sentAt, chosen->text);
+                },
+                [self, generation, key](public_logs::Status status, QString) {
+                    if (!self || generation != self->firstMessageGeneration_)
+                    {
+                        return;
+                    }
+                    if (status == public_logs::Status::NotLogged)
+                    {
+                        firstChannelMessageCache().insert(key, {});
+                        return;
+                    }
+                    self->firstMessageRequested_ = false;
+                });
+        },
+        [self, generation, key](public_logs::Status status, QString) {
+            if (!self || generation != self->firstMessageGeneration_)
+            {
+                return;
+            }
+            if (status == public_logs::Status::NotLogged)
+            {
+                firstChannelMessageCache().insert(key, {});
+                return;
+            }
+            self->firstMessageRequested_ = false;
+        });
+}
 
-            qCWarning(chatterinoWidget)
-                << "Failed to load usercard messages:" << error;
-            const auto normalized = MoltorinoAuth::normalizeAuthError(
-                "loading older messages", error);
-            self->usercardMessagesError_ = normalized;
-            self->usercardMessagesAuthRequired_ = normalized != error;
-            self->usercardMessagesLazyLoadEnabled_ = false;
-            self->usercardMessagesLoading_ = false;
-            self->updateUsercardMessagesVisibility();
+void UserInfoPopup::applyFirstChannelMessage(const QDateTime &at,
+                                             const QString &text)
+{
+    const auto body = text.simplified();
+    if (!at.isValid() || body.isEmpty() || this->ui_.firstMessageLabel == nullptr)
+    {
+        return;
+    }
+    if (this->firstMessageAt_.isValid() && at >= this->firstMessageAt_)
+    {
+        return;
+    }
+
+    this->firstMessageAt_ = at;
+    const auto when = at.toLocalTime().date().toString(Qt::ISODate);
+    const bool wasVisible = this->ui_.firstMessageLabel->isVisible();
+    this->ui_.firstMessageLabel->setText(
+        QStringLiteral("First message: %1 — %2").arg(when, body));
+    this->ui_.firstMessageLabel->setToolTip(
+        at.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")) +
+        QStringLiteral("\n") + body);
+    this->ui_.firstMessageLabel->setVisible(true);
+    if (!wasVisible)
+    {
+        this->applyPopupSize(this->sizeHint());
+    }
+
+    if (auto *twitchChannel =
+            dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get()))
+    {
+        FirstChannelMessage cached;
+        cached.found = true;
+        cached.at = at;
+        cached.text = body;
+        firstChannelMessageCache().insert(
+            firstChannelMessageKey(twitchChannel->getName(), this->userName_),
+            cached);
+    }
+}
+
+void UserInfoPopup::noteModLogFirstMessage()
+{
+    if (!this->usercardMessagesChannel_)
+    {
+        return;
+    }
+    QDateTime oldest;
+    QString text;
+    for (const auto &message : this->usercardMessagesChannel_->getMessageSnapshot())
+    {
+        if (!message ||
+            message->flags.hasAny({MessageFlag::System, MessageFlag::Timeout,
+                                   MessageFlag::Whisper}) ||
+            message->messageText.trimmed().isEmpty() ||
+            !message->serverReceivedTime.isValid())
+        {
+            continue;
+        }
+        if (!oldest.isValid() || message->serverReceivedTime < oldest)
+        {
+            oldest = message->serverReceivedTime;
+            text = message->messageText;
+        }
+    }
+    this->applyFirstChannelMessage(oldest, text);
+}
+
+void UserInfoPopup::refreshModerationHistoryLine()
+{
+    auto *label = this->ui_.moderationHistoryLabel;
+    if (label == nullptr)
+    {
+        return;
+    }
+    if (this->isKick_ || this->isYouTube_ || this->isTikTok_ ||
+        this->userName_.isEmpty() || !this->underlyingChannel_)
+    {
+        label->hide();
+        return;
+    }
+    if (!moderation_history::isReady())
+    {
+        if (!this->historyRefreshQueued_)
+        {
+            this->historyRefreshQueued_ = true;
+            const QPointer<UserInfoPopup> self(this);
+            moderation_history::whenReady([self] {
+                if (!self)
+                {
+                    return;
+                }
+                self->historyRefreshQueued_ = false;
+                self->refreshModerationHistoryLine();
+            });
+        }
+        return;
+    }
+
+    const auto *twitchChannel =
+        dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
+    const auto channelLogin =
+        twitchChannel != nullptr ? twitchChannel->getName() : QString();
+    const auto channelId =
+        twitchChannel != nullptr ? twitchChannel->roomId() : QString();
+    const auto events =
+        moderation_history::lookup(this->userId_, this->userName_);
+
+    int timeoutsHere = 0;
+    int bansHere = 0;
+    int timeoutsElse = 0;
+    int bansElse = 0;
+    QStringList details;
+    for (const auto &event : events)
+    {
+        const bool here =
+            (!channelId.isEmpty() && !event.channelId.isEmpty() &&
+             event.channelId == channelId) ||
+            (!channelLogin.isEmpty() &&
+             event.channel.compare(channelLogin, Qt::CaseInsensitive) == 0);
+        if (event.kind == moderation_history::Kind::Ban)
+        {
+            here ? ++bansHere : ++bansElse;
+        }
+        else
+        {
+            here ? ++timeoutsHere : ++timeoutsElse;
+        }
+        if (details.size() >= 12)
+        {
+            continue;
+        }
+        auto action = event.kind == moderation_history::Kind::Ban
+                          ? QStringLiteral("ban")
+                          : QStringLiteral("timeout");
+        const auto duration = formatModerationDuration(event.durationSeconds);
+        if (!duration.isEmpty())
+        {
+            action += QLatin1Char(' ') + duration;
+        }
+        if (!event.reason.isEmpty())
+        {
+            action += QStringLiteral(" · ") + event.reason;
+        }
+        details.push_back(
+            event.at.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")) +
+            QStringLiteral(" · ") + event.channel + QStringLiteral(" · ") +
+            action);
+    }
+
+    auto timeouts = timeoutsHere + timeoutsElse;
+    auto bans = bansHere + bansElse;
+    if (this->modLogTimeoutCount_ >= 0)
+    {
+        timeouts = std::max(timeoutsHere, this->modLogTimeoutCount_) +
+                   timeoutsElse;
+    }
+    if (this->modLogBanCount_ >= 0)
+    {
+        bans = std::max(bansHere, this->modLogBanCount_) + bansElse;
+    }
+
+    if (timeouts <= 0 && bans <= 0)
+    {
+        const bool wasVisible = label->isVisible();
+        label->hide();
+        label->setText({});
+        label->setToolTip({});
+        if (wasVisible)
+        {
+            this->applyPopupSize(this->sizeHint());
+        }
+        return;
+    }
+
+    QStringList parts;
+    if (timeouts > 0)
+    {
+        parts.push_back(QStringLiteral("Timeouts: %1").arg(timeouts));
+    }
+    if (bans > 0)
+    {
+        parts.push_back(QStringLiteral("Bans: %1").arg(bans));
+    }
+    QStringList tip;
+    tip.push_back(QStringLiteral(
+        "History Alpharino has seen or found in public logs, not Twitch's full record."));
+    if (this->modLogTimeoutCount_ >= 0 || this->modLogBanCount_ >= 0)
+    {
+        tip.push_back(
+            QStringLiteral("Twitch mod logs for this channel: %1 timeouts, %2 bans.")
+                .arg(std::max(this->modLogTimeoutCount_, 0))
+                .arg(std::max(this->modLogBanCount_, 0)));
+    }
+    for (const auto &line : details)
+    {
+        tip.push_back(line);
+    }
+    if (events.size() > details.size())
+    {
+        tip.push_back(QStringLiteral("… and %1 more stored")
+                          .arg(events.size() - details.size()));
+    }
+
+    const bool wasVisible = label->isVisible();
+    label->setText(parts.join(QStringLiteral(" · ")));
+    label->setToolTip(tip.join(QLatin1Char('\n')));
+    label->setVisible(true);
+    if (!wasVisible)
+    {
+        this->applyPopupSize(this->sizeHint());
+    }
+}
+
+void UserInfoPopup::requestModLogCounts()
+{
+    if (this->modLogCountsRequested_ || this->userId_.isEmpty() ||
+        this->isKick_ || this->isYouTube_ || this->isTikTok_)
+    {
+        return;
+    }
+    auto *twitchChannel =
+        dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
+    if (twitchChannel == nullptr || twitchChannel->roomId().isEmpty())
+    {
+        return;
+    }
+    const auto auth = MoltorinoAuth::resolveModerationToken(
+        twitchChannel->roomId(), twitchChannel->getName());
+    if (!auth.hasToken() || (auth.legacy && !twitchChannel->hasModRights()))
+    {
+        return;
+    }
+
+    this->modLogCountsRequested_ = true;
+    const auto generation = this->userDataRequestGeneration_;
+    const QPointer<UserInfoPopup> self(this);
+    TwitchGql::getViewerCardModerationCounts(
+        twitchChannel->roomId(), this->userId_, auth.token,
+        [self, generation](int timeouts, int bans) {
+            if (!self || generation != self->userDataRequestGeneration_)
+            {
+                return;
+            }
+            self->modLogTimeoutCount_ = std::max(timeouts, 0);
+            self->modLogBanCount_ = std::max(bans, 0);
+            self->refreshModerationHistoryLine();
+        },
+        [](const QString &) {
         });
 }
 
@@ -4758,6 +5562,9 @@ void UserInfoPopup::updateUserData()
         this->refreshFollowButton();
         this->updateLoadMoreMessagesButton();
         this->maybeStartUsercardMessageAutoLoad();
+        this->requestFirstChannelMessage();
+        this->refreshModerationHistoryLine();
+        this->requestModLogCounts();
         this->helixAvatarUrl_ = user.profileImageUrl;
         this->updateAvatarUrl();
         this->updateNotes();
@@ -6087,6 +6894,14 @@ void UserInfoPopup::resetUsercardInfoRows()
     {
         this->ui_.followerCountLabel->hide();
         this->ui_.createdDateLabel->hide();
+        if (this->ui_.firstMessageLabel != nullptr)
+        {
+            this->ui_.firstMessageLabel->hide();
+        }
+        if (this->ui_.moderationHistoryLabel != nullptr)
+        {
+            this->ui_.moderationHistoryLabel->hide();
+        }
         this->ui_.followageRow->hide();
         this->ui_.subageRow->hide();
         this->ui_.chatterCountLabel->hide();

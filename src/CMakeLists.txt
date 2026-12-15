@@ -654,6 +654,13 @@ set(SOURCE_FILES
         providers/twitch/IrcMessageHandler.hpp
         providers/twitch/ModerationActionLogs.cpp
         providers/twitch/ModerationActionLogs.hpp
+        providers/twitch/ModerationHistory.cpp
+        providers/twitch/ModerationHistory.hpp
+        providers/twitch/ModerationHistoryFormat.cpp
+        providers/twitch/PublicLogArchive.cpp
+        providers/twitch/PublicLogArchive.hpp
+        providers/twitch/PublicLogParse.cpp
+        providers/twitch/PublicLogParse.hpp
         providers/twitch/PubSubClient.cpp
         providers/twitch/PubSubClient.hpp
         providers/twitch/PubSubManager.cpp
