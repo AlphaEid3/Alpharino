@@ -426,6 +426,30 @@ QFontMetricsF Fonts::getFontMetrics(FontStyle type, float scale)
     return this->getOrCreateFontData(type, scale).metrics;
 }
 
+void Fonts::warmUp(float scale)
+{
+    if (scale <= 0.F)
+    {
+        scale = 1.F;
+    }
+
+    // These are the fonts on a normal chat line. Measuring one string loads
+    // the DirectWrite family once, which is the hitch on the first message.
+    static constexpr FontStyle styles[] = {
+        FontStyle::ChatMedium,
+        FontStyle::ChatMediumBold,
+        FontStyle::TimestampMedium,
+        FontStyle::ChatUsername,
+    };
+    const auto sample = QStringLiteral("Aggy 0123456789 @user");
+    for (const auto style : styles)
+    {
+        const auto metrics = this->getFontMetrics(style, scale);
+        (void)metrics.horizontalAdvance(sample);
+        (void)metrics.height();
+    }
+}
+
 Fonts::FontData &Fonts::getOrCreateFontData(FontStyle type, float scale)
 {
     assertInGuiThread();

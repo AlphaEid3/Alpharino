@@ -7,7 +7,7 @@
 namespace chatterino {
 
 /// Starts a watchdog when ALPHARINO_STALL_LOG is set to "1" or a file path.
-/// The watchdog logs GUI-thread gaps over 50 ms. No-op when the variable is unset.
+/// Logs GUI-thread gaps of 16 ms past the heartbeat tick. No-op when unset.
 void startGuiStallMonitor();
 
 /// Names the work currently running on the GUI thread. Nested, GUI thread only.

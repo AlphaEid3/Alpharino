@@ -7,6 +7,7 @@
 #include <QCoreApplication>
 #include <QTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -27,17 +28,19 @@
 namespace chatterino {
 namespace {
 
-constexpr int kHeartbeatMs = 20;
-constexpr int kStallMs = 50;
+constexpr int kHeartbeatMs = 5;
+constexpr int kStallMs = 16;
 constexpr int kMaxScopes = 8;
 constexpr int kMaxFrames = 48;
-constexpr int kMaxLoggedStalls = 250;
+constexpr int kMaxLoggedStalls = 400;
 
 using Clock = std::chrono::steady_clock;
 
 std::atomic<bool> gArmed{false};
 std::atomic<bool> gStop{false};
 std::atomic<int64_t> gLastBeatMs{0};
+// Learned spacing of the GUI heartbeat. A 16ms stall is time beyond this.
+std::atomic<int64_t> gTimerPeriodMs{15};
 std::atomic<int> gScopeDepth{0};
 std::atomic<const char *> gScopes[kMaxScopes]{};
 
@@ -277,10 +280,11 @@ void logSample(FILE *file, int64_t &lastCpu, int64_t &lastWall)
 
     char line[160];
     std::snprintf(line, sizeof(line),
-                  "sample ws_mb=%.1f private_mb=%.1f cpu_one_core_pct=%.1f",
+                  "sample ws_mb=%.1f private_mb=%.1f cpu_one_core_pct=%.1f period_ms=%lld",
                   static_cast<double>(workingSet) / (1024.0 * 1024.0),
                   static_cast<double>(memory.PagefileUsage) / (1024.0 * 1024.0),
-                  cpuPct);
+                  cpuPct,
+                  static_cast<long long>(gTimerPeriodMs.load(std::memory_order_relaxed)));
     writeLine(file, line);
 }
 
@@ -320,12 +324,16 @@ void watchdogMain()
 
     while (!gStop.load(std::memory_order_relaxed))
     {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
         const int64_t now = nowMs();
         const int64_t beat = gLastBeatMs.load(std::memory_order_relaxed);
         const int64_t gap = beat == 0 ? 0 : now - beat;
+        const int64_t period = std::max<int64_t>(
+            gTimerPeriodMs.load(std::memory_order_relaxed), kHeartbeatMs);
+        // Idle timer ticks are not stalls. Count only time past the tick.
+        const int64_t stallAt = period + kStallMs;
 
-        if (gap >= kStallMs && gap < 30000)
+        if (gap >= stallAt && gap < 30000)
         {
             if (!inStall)
             {
@@ -342,8 +350,10 @@ void watchdogMain()
             {
                 lastCapture = now;
                 char line[96];
-                std::snprintf(line, sizeof(line), "stall-seen gap_ms=%lld",
-                              static_cast<long long>(gap));
+                std::snprintf(line, sizeof(line),
+                              "stall-seen gap_ms=%lld extra_ms=%lld",
+                              static_cast<long long>(gap),
+                              static_cast<long long>(gap - period));
                 writeLine(file, line);
                 int count = 0;
                 if (captureStack(frames, count))
@@ -357,8 +367,13 @@ void watchdogMain()
         {
             const int64_t duration = peak;
             char line[96];
-            std::snprintf(line, sizeof(line), "stall-end ms=%lld",
-                          static_cast<long long>(duration));
+            const auto endPeriod = std::max<int64_t>(
+                gTimerPeriodMs.load(std::memory_order_relaxed), kHeartbeatMs);
+            std::snprintf(line, sizeof(line),
+                          "stall-end ms=%lld extra_ms=%lld",
+                          static_cast<long long>(duration),
+                          static_cast<long long>(std::max<int64_t>(
+                              duration - endPeriod, 0)));
             writeLine(file, line);
             inStall = false;
             peak = 0;
@@ -400,6 +415,15 @@ void startGuiStallMonitor()
     }
 
     gGuiThreadId = GetCurrentThreadId();
+    if (const HMODULE winmm = LoadLibraryW(L"winmm.dll"))
+    {
+        using TimeBeginPeriod = UINT(WINAPI *)(UINT);
+        if (auto *begin = reinterpret_cast<TimeBeginPeriod>(
+                GetProcAddress(winmm, "timeBeginPeriod")))
+        {
+            begin(1);
+        }
+    }
     gLastBeatMs.store(nowMs(), std::memory_order_relaxed);
     gArmed.store(true, std::memory_order_release);
     gStop.store(false, std::memory_order_relaxed);
@@ -407,9 +431,26 @@ void startGuiStallMonitor()
     std::thread(watchdogMain).detach();
 
     auto *timer = new QTimer(QCoreApplication::instance());
+    // Coarse timers stay on the ~15ms Windows quantum, so a 16ms threshold
+    // reports idle waits. Precise timers need the 1ms period set above.
+    timer->setTimerType(Qt::PreciseTimer);
     timer->setInterval(kHeartbeatMs);
     QObject::connect(timer, &QTimer::timeout, [] {
-        gLastBeatMs.store(nowMs(), std::memory_order_relaxed);
+        static int64_t previous = 0;
+        const auto now = nowMs();
+        if (previous != 0)
+        {
+            const auto delta = now - previous;
+            const auto period = gTimerPeriodMs.load(std::memory_order_relaxed);
+            if (delta > 0 && delta < period + 8)
+            {
+                const auto updated = (period * 7 + delta) / 8;
+                gTimerPeriodMs.store(std::max<int64_t>(updated, 1),
+                                     std::memory_order_relaxed);
+            }
+        }
+        previous = now;
+        gLastBeatMs.store(now, std::memory_order_relaxed);
     });
     timer->start();
 

@@ -422,6 +422,14 @@ int Application::run()
 {
     startGuiStallMonitor();
 
+    if (this->fonts)
+    {
+        // The first chat line otherwise pays for DirectWrite family lookup
+        // and the glyph cache on the GUI thread.
+        const float windowScale = this->windows->getMainWindow().scale();
+        this->fonts->warmUp(windowScale > 0.F ? windowScale : 1.F);
+    }
+
     QTimer::singleShot(0, this->chatRecordings.get(), [this] {
         this->chatRecordings->checkRecovery();
     });
