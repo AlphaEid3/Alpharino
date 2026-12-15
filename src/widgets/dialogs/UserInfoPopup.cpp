@@ -4552,20 +4552,17 @@ void UserInfoPopup::resetUsercardMessageLoader()
 bool UserInfoPopup::canLoadMoreUsercardMessages() const
 {
     if (this->isKick_ || this->isYouTube_ || this->isTikTok_ ||
-        this->userName_.isEmpty() || this->userId_.isEmpty() ||
-        !this->underlyingChannel_)
+        this->userName_.isEmpty() || !this->underlyingChannel_)
     {
         return false;
     }
 
+    // Public logs only need the channel login. Mod logs still wait for a
+    // user id inside fetchMoreUsercardMessages, and fall back when the
+    // account cannot read them.
     auto *twitchChannel =
         dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
-    if (twitchChannel == nullptr || twitchChannel->roomId().isEmpty())
-    {
-        return false;
-    }
-
-    return true;
+    return twitchChannel != nullptr && !twitchChannel->getName().isEmpty();
 }
 
 void UserInfoPopup::updateLoadMoreMessagesButton()
