@@ -2627,7 +2627,10 @@ void ChannelView::performLayout(bool causedByScrollbar, bool disableAnimation)
         this->hoveredLayoutElement_ = nullptr;
         this->hoveredElementRect_ = {};
     }
-    this->layoutQueued_ = false;
+    if (!causedByScrollbar)
+    {
+        this->layoutQueued_ = false;
+    }
 
     /// Get messages and check if there are at least 1
     const auto &messages = this->getMessagesSnapshot();
@@ -4903,10 +4906,31 @@ void ChannelView::messageAppended(MessagePtr &message,
         }
     }
 
-    this->queueLayout();
-    if (!this->isVisible())
+    if (this->isVisible() && this->context_ == Context::None &&
+        this->channel_->getType() == Channel::Type::Twitch)
     {
-        this->releaseHiddenMessageLayouts();
+        // An IRC read can deliver many messages in one event-loop turn.
+        // Keep adding them in order, then lay out the view once.
+        this->layoutQueued_ = true;
+        if (!this->appendLayoutScheduled_)
+        {
+            this->appendLayoutScheduled_ = true;
+            QTimer::singleShot(0, this, [this] {
+                this->appendLayoutScheduled_ = false;
+                if (this->layoutQueued_ && this->isVisible())
+                {
+                    this->performLayout(false);
+                }
+            });
+        }
+    }
+    else
+    {
+        this->queueLayout();
+        if (!this->isVisible())
+        {
+            this->releaseHiddenMessageLayouts();
+        }
     }
 }
 

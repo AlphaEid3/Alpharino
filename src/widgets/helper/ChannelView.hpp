@@ -470,6 +470,7 @@ private:
     ChannelViewID id_{};
 
     bool layoutQueued_ = false;
+    bool appendLayoutScheduled_ = false;
     std::weak_ptr<const Message> lastClearedMessage_;
     bool bufferInvalidationQueued_ = false;
 

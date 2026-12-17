@@ -199,7 +199,6 @@ public:
         }
 
         std::vector<Key> keys;
-        keys.reserve(4);
         for (const auto &element : message.elements)
         {
             collect(element.get(), keys);
@@ -212,7 +211,6 @@ public:
         const bool mine = !trackChannel || isOwnMessage(message);
 
         std::lock_guard lock(this->mutex_);
-        this->load();
         if (trackChannel)
         {
             const auto name = channelKey(channel.getName());
@@ -239,6 +237,7 @@ public:
         }
         if (mine)
         {
+            this->load();
             for (const auto &key : keys)
             {
                 this->personal_[key] += 1;
