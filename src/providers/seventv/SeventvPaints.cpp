@@ -36,6 +36,9 @@ using namespace Qt::Literals::StringLiterals;
 constexpr std::chrono::minutes SEVENTV_PAINT_FRAME_CACHE_LIFETIME{4};
 constexpr int SEVENTV_PAINT_REQUEST_TIMEOUT_MS = 15000;
 constexpr std::chrono::milliseconds SEVENTV_PAINT_REQUEST_WATCHDOG{17000};
+/// Assigned / visible paint lookups jump the queue; allow more of them in flight
+/// so chat paints appear ahead of background badge-style bulk work.
+constexpr std::size_t SEVENTV_PAINT_MAX_CONCURRENT_REQUESTS = 4;
 
 const QUrl SEVENTV_GQL_URL(QStringLiteral("https://7tv.io/v3/gql"));
 
@@ -170,12 +173,13 @@ std::optional<std::shared_ptr<Paint>> parsePaint(const QJsonObject &paintJson)
     return std::nullopt;
 }
 
-}
+}  // namespace
 
 namespace chatterino {
 
-bool seventv::detail::shouldStartPaintRequest(
-    SeventvPaintLoadStatus status, bool retry, bool queued, bool stalled)
+bool seventv::detail::shouldStartPaintRequest(SeventvPaintLoadStatus status,
+                                              bool retry, bool queued,
+                                              bool stalled)
 {
     switch (status)
     {
@@ -238,9 +242,8 @@ SeventvPaintLoadStatus SeventvPaints::getPaintLoadStatus(
         return SeventvPaintLoadStatus::Ready;
     }
     const auto it = this->paintLoadStates_.find(normalized);
-    return it == this->paintLoadStates_.end()
-               ? SeventvPaintLoadStatus::Unknown
-               : it->second.status;
+    return it == this->paintLoadStates_.end() ? SeventvPaintLoadStatus::Unknown
+                                              : it->second.status;
 }
 
 QString SeventvPaints::normalizePaintID(QString paintID)
@@ -334,6 +337,15 @@ void SeventvPaints::addPaint(const QJsonObject &paintJson, bool updateExisting)
             }
         }
     }
+    // Start URL/image paints downloading immediately, not on first paint.
+    if (auto ready = this->getPaintByID(paintID))
+    {
+        postToThread(
+            [ready] {
+                ready->ensureLoaded();
+            },
+            &this->lifetimeGuard_);
+    }
     this->notifyPaintChanged(std::move(changedUsers), repaint);
     postToThread(
         [this, paintID] {
@@ -345,7 +357,9 @@ void SeventvPaints::addPaint(const QJsonObject &paintJson, bool updateExisting)
 
 void SeventvPaints::loadPaintByID(const QString &paintID, bool retry)
 {
-    this->loadPaintsByIDInternal({paintID}, retry, retry);
+    // Single-ID loads are for assigned / visible users — jump the queue so
+    // paints appear before slower bulk cosmetic work.
+    this->loadPaintsByIDInternal({paintID}, retry, true);
 }
 
 void SeventvPaints::loadPaintsByID(const QStringList &paintIDs, bool retry)
@@ -385,15 +399,16 @@ void SeventvPaints::loadPaintsByIDInternal(const QStringList &paintIDs,
             }
 
             auto &state = this->paintLoadStates_[normalized];
-            const bool queued = state.status == SeventvPaintLoadStatus::Loading &&
-                                state.requestID == 0;
+            const bool queued =
+                state.status == SeventvPaintLoadStatus::Loading &&
+                state.requestID == 0;
             const bool stalled =
                 state.status == SeventvPaintLoadStatus::Loading &&
                 state.requestID != 0 &&
                 state.startedAt != std::chrono::steady_clock::time_point{} &&
                 now - state.startedAt >= SEVENTV_PAINT_REQUEST_WATCHDOG;
-            if (!seventv::detail::shouldStartPaintRequest(
-                    state.status, retry, queued, stalled))
+            if (!seventv::detail::shouldStartPaintRequest(state.status, retry,
+                                                          queued, stalled))
             {
                 if (prioritize && queued)
                 {
@@ -473,21 +488,29 @@ void SeventvPaints::enqueuePaintBatch(std::vector<PaintBatchItem> paints,
     {
         std::unique_lock lock(this->mutex_);
         PaintBatchRequest request{.paints = std::move(paints), .retry = retry};
+        const auto maxBatch = retry ? std::size_t{10} : std::size_t{50};
+        auto tryMergeInto = [&](PaintBatchRequest &queued) {
+            if (queued.retry != retry ||
+                queued.paints.size() + request.paints.size() > maxBatch)
+            {
+                return false;
+            }
+            queued.paints.insert(queued.paints.end(), request.paints.begin(),
+                                 request.paints.end());
+            return true;
+        };
         if (prioritize)
         {
-            this->pendingPaintBatches_.push_front(std::move(request));
+            // Keep priority batches coalesced so many assigned paints share
+            // one GQL round-trip instead of many one-ID requests.
+            if (this->pendingPaintBatches_.empty() ||
+                !tryMergeInto(this->pendingPaintBatches_.front()))
+            {
+                this->pendingPaintBatches_.push_front(std::move(request));
+            }
         }
-        else if (!this->pendingPaintBatches_.empty() &&
-                 this->pendingPaintBatches_.back().retry == retry &&
-                 this->pendingPaintBatches_.back().paints.size() +
-                         request.paints.size() <=
-                     (retry ? 10 : 50))
-        {
-            auto &queued = this->pendingPaintBatches_.back().paints;
-            queued.insert(queued.end(), request.paints.begin(),
-                          request.paints.end());
-        }
-        else
+        else if (this->pendingPaintBatches_.empty() ||
+                 !tryMergeInto(this->pendingPaintBatches_.back()))
         {
             this->pendingPaintBatches_.push_back(std::move(request));
         }
@@ -501,19 +524,18 @@ void SeventvPaints::enqueuePaintBatch(std::vector<PaintBatchItem> paints,
 
 void SeventvPaints::pumpPaintRequests()
 {
-    constexpr std::size_t MAX_CONCURRENT_REQUESTS = 2;
     std::vector<PaintBatchRequest> ready;
     {
         std::unique_lock lock(this->mutex_);
-        while (this->activePaintRequests_.size() < MAX_CONCURRENT_REQUESTS &&
+        while (this->activePaintRequests_.size() <
+                   SEVENTV_PAINT_MAX_CONCURRENT_REQUESTS &&
                !this->pendingPaintBatches_.empty())
         {
             auto request = std::move(this->pendingPaintBatches_.front());
             this->pendingPaintBatches_.pop_front();
 
             std::erase_if(request.paints, [this](const auto &paint) {
-                const auto state =
-                    this->paintLoadStates_.find(paint.paintID);
+                const auto state = this->paintLoadStates_.find(paint.paintID);
                 return state == this->paintLoadStates_.end() ||
                        state->second.status !=
                            SeventvPaintLoadStatus::Loading ||
@@ -559,11 +581,10 @@ void SeventvPaints::requestPaintBatch(PaintBatchRequest request)
     const auto sharedRequest =
         std::make_shared<PaintBatchRequest>(std::move(request));
 
-    QTimer::singleShot(
-        SEVENTV_PAINT_REQUEST_WATCHDOG, &this->lifetimeGuard_,
-        [this, requestID = sharedRequest->requestID] {
-            this->handlePaintRequestWatchdog(requestID);
-        });
+    QTimer::singleShot(SEVENTV_PAINT_REQUEST_WATCHDOG, &this->lifetimeGuard_,
+                       [this, requestID = sharedRequest->requestID] {
+                           this->handlePaintRequestWatchdog(requestID);
+                       });
 
     NetworkRequest(SEVENTV_GQL_URL, NetworkRequestType::Post)
         .caller(&this->lifetimeGuard_)
@@ -579,9 +600,8 @@ void SeventvPaints::requestPaintBatch(PaintBatchRequest request)
                 QStringList failed;
                 for (const auto &paint : sharedRequest->paints)
                 {
-                    if (this->finishPaintLoad(
-                            paint, sharedRequest->requestID,
-                            SeventvPaintLoadStatus::Failed))
+                    if (this->finishPaintLoad(paint, sharedRequest->requestID,
+                                              SeventvPaintLoadStatus::Failed))
                     {
                         failed.push_back(paint.paintID);
                     }
@@ -612,8 +632,7 @@ void SeventvPaints::requestPaintBatch(PaintBatchRequest request)
             bool paintsChanged = false;
             for (const auto &paint : sharedRequest->paints)
             {
-                const bool ready =
-                    this->getPaintByID(paint.paintID) != nullptr;
+                const bool ready = this->getPaintByID(paint.paintID) != nullptr;
                 paintsChanged = paintsChanged || ready;
                 auto status = SeventvPaintLoadStatus::Failed;
                 if (ready)
@@ -832,8 +851,23 @@ bool SeventvPaints::finishPaintLoad(const PaintBatchItem &paint,
     return applied;
 }
 
+std::uint64_t SeventvPaints::beginTwitchAssignmentLookup(
+    const QString &userName)
+{
+    std::unique_lock lock(this->mutex_);
+    if (this->twitchPaintMap_.contains(userName.toLower()))
+    {
+        return 0;
+    }
+    const auto generation = ++this->nextAssignmentLookup_;
+    this->twitchAssignmentLookups_.insert(userName.toLower(),
+                                          new std::uint64_t(generation));
+    return generation;
+}
+
 void SeventvPaints::assignPaintToUsers(
-    const QString &paintID, std::span<const seventv::eventapi::User> users)
+    const QString &paintID, std::span<const seventv::eventapi::User> users,
+    std::optional<std::uint64_t> lookup)
 {
     const auto normalizedPaintID = normalizePaintID(paintID);
     if (!isValidPaintID(normalizedPaintID))
@@ -842,15 +876,31 @@ void SeventvPaints::assignPaintToUsers(
     }
     std::vector<std::pair<QString, bool>> changedUsers;
     int64_t nAdded = 0;
+    bool lookupApplied = !lookup.has_value();
     {
         std::unique_lock lock(this->mutex_);
 
         auto addToMap = [&](auto &map, const QString &username, bool isKick) {
+            if (isKick && lookup)
+            {
+                return;
+            }
             const auto normalizedUsername = username.toLower();
             if (normalizedUsername.isEmpty())
             {
                 return;
             }
+            if (!isKick)
+            {
+                const auto *pending =
+                    this->twitchAssignmentLookups_.object(normalizedUsername);
+                if (lookup && (!pending || *pending != *lookup))
+                {
+                    return;
+                }
+                this->twitchAssignmentLookups_.remove(normalizedUsername);
+            }
+            lookupApplied = true;
             auto it = map.find(normalizedUsername);
             if (it == map.end())
             {
@@ -879,17 +929,29 @@ void SeventvPaints::assignPaintToUsers(
         }
     }
 
+    if (!lookupApplied)
+    {
+        return;
+    }
     if (nAdded > 0)
     {
         DebugCount::increase(DebugObject::SeventvPaintAssignments, nAdded);
     }
 
     this->notifyPaintChanged(std::move(changedUsers));
-    if (!this->getPaintByID(normalizedPaintID))
+    if (auto paint = this->getPaintByID(normalizedPaintID))
     {
-        QTimer::singleShot(0, &this->lifetimeGuard_, [this, normalizedPaintID] {
-            this->loadPaintByID(normalizedPaintID);
-        });
+        postToThread(
+            [paint] {
+                paint->ensureLoaded();
+            },
+            &this->lifetimeGuard_);
+    }
+    else
+    {
+        // Fetch immediately (prioritized) so assigned paints don't wait a tick
+        // behind badge fetches or other deferred work.
+        this->loadPaintByID(normalizedPaintID);
     }
 }
 
@@ -905,6 +967,10 @@ void SeventvPaints::clearPaintFromUsers(
         auto removeFromMap = [&](auto &map, const QString &username,
                                  bool isKick) {
             const auto normalizedUsername = username.toLower();
+            if (!isKick)
+            {
+                this->twitchAssignmentLookups_.remove(normalizedUsername);
+            }
             const auto it = map.find(normalizedUsername);
             if (it != map.end() && it->second == normalizedPaintID)
             {
@@ -952,4 +1018,4 @@ void SeventvPaints::notifyPaintChanged(
         },
         &this->lifetimeGuard_);
 }
-}
+}  // namespace chatterino

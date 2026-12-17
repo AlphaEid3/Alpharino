@@ -57,7 +57,7 @@ constexpr FlagsEnum<BaseWindow::Flags> POPUP_FLAGS_CLOSE_AUTOMATICALLY{
     BaseWindow::FramelessDraggable,
 };
 
-}
+}  // namespace
 
 DraggablePopup::DraggablePopup(bool closeAutomatically, QWidget *parent)
     : BaseWindow(
@@ -88,7 +88,6 @@ DraggablePopup::DraggablePopup(bool closeAutomatically, QWidget *parent)
         [this, hack = std::weak_ptr<bool>(this->lifetimeHack_)] {
             if (!hack.lock())
             {
-
                 return;
             }
 
@@ -152,7 +151,7 @@ void DraggablePopup::enableResize(QSizeSetting &setting, QSize defaultSize,
                                         : QSize{};
                 if (this->suggestedSize_.isValid())
                 {
-                    this->applyPopupSize(this->suggestedSize_ * this->scale());
+                    this->reapplyPopupSize();
                 }
                 this->positionSizeGrip();
             },
@@ -187,18 +186,39 @@ QSize DraggablePopup::preferredSize(QSize fallback) const
     return this->customSize_.boundedTo(QSize(10000, 10000)) * this->scale();
 }
 
-void DraggablePopup::applyPopupSize(QSize suggestedSize)
+void DraggablePopup::applyPopupSize(QSize suggestedSize, QSize minimumSize)
+{
+    this->suggestedSize_ = suggestedSize / this->scale();
+    this->minimumSize_ =
+        minimumSize.isValid() ? minimumSize / this->scale() : QSize{};
+    this->resizePopup(suggestedSize, minimumSize);
+}
+
+void DraggablePopup::reapplyPopupSize()
+{
+    const auto suggested = this->suggestedSize_.isValid()
+                               ? this->suggestedSize_ * this->scale()
+                               : this->size();
+    const auto minimum = this->minimumSize_.isValid()
+                             ? this->minimumSize_ * this->scale()
+                             : QSize{};
+    this->resizePopup(suggested, minimum);
+}
+
+void DraggablePopup::resizePopup(QSize suggestedSize, QSize minimumSize)
 {
     if (this->isMaximized() || this->isFullScreen() || this->isMinimized())
     {
         return;
     }
     const QScopedValueRollback guard(this->applyingSize_, true);
-    this->suggestedSize_ = suggestedSize / this->scale();
     auto minimum = this->defaultSize_.isValid()
                        ? this->defaultSize_ * this->scale()
                        : suggestedSize;
-    minimum.setHeight(std::min(minimum.height(), suggestedSize.height()));
+    if (minimumSize.isValid())
+    {
+        minimum = minimumSize;
+    }
     auto wanted = this->preferredSize(suggestedSize).expandedTo(minimum);
     if (auto *screen = this->screen())
     {
@@ -260,9 +280,7 @@ void DraggablePopup::showEvent(QShowEvent *event)
     BaseWindow::showEvent(event);
     if (this->sizeSetting_)
     {
-        this->applyPopupSize(this->suggestedSize_.isValid()
-                                 ? this->suggestedSize_ * this->scale()
-                                 : this->size());
+        this->reapplyPopupSize();
         this->positionSizeGrip();
     }
 }
@@ -273,7 +291,7 @@ void DraggablePopup::scaleChangedEvent(float scale)
     if (this->hasCustomSize())
     {
         QTimer::singleShot(0, this, [this] {
-            this->applyPopupSize(this->suggestedSize_ * this->scale());
+            this->reapplyPopupSize();
             this->positionSizeGrip();
         });
     }
@@ -312,7 +330,7 @@ bool DraggablePopup::event(QEvent *event)
     {
         QTimer::singleShot(0, this, [this] {
             const auto previousSize = this->size();
-            this->applyPopupSize(this->suggestedSize_ * this->scale());
+            this->reapplyPopupSize();
             if (this->isVisible() && this->size() != previousSize)
             {
                 this->moveTo(this->pos(),
@@ -340,7 +358,6 @@ void DraggablePopup::mouseReleaseEvent(QMouseEvent *event)
 
 void DraggablePopup::mouseMoveEvent(QMouseEvent *event)
 {
-
     auto movePos = event->pos() - this->startPosDrag_;
     if (this->isMoving_ || movePos.manhattanLength() > 10.0)
     {
@@ -389,4 +406,4 @@ bool DraggablePopup::ensurePinned()
     return false;
 }
 
-}
+}  // namespace chatterino

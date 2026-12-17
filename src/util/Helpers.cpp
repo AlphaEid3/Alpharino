@@ -11,6 +11,7 @@
 
 #include <QDateTime>
 #include <QDirIterator>
+#include <QFileInfo>
 #include <QJsonObject>
 #include <QLocale>
 #include <QLoggingCategory>
@@ -22,6 +23,7 @@
 #include <QUuid>
 
 #include <cstdint>
+#include <memory>
 
 namespace {
 
@@ -261,12 +263,11 @@ QString formatCompactNumber(qint64 number)
 
     if (absolute < 10'000'000'000'000)
     {
-        return withSign(formatCompactWithSuffix(
-            absolute / 1'000'000'000'000.0, u'T', locale));
+        return withSign(formatCompactWithSuffix(absolute / 1'000'000'000'000.0,
+                                                u'T', locale));
     }
 
-    return withSign(locale.toString(absolute / 1'000'000'000'000) +
-                    QChar('T'));
+    return withSign(locale.toString(absolute / 1'000'000'000'000) + QChar('T'));
 }
 
 QString formatChannelPoints(qint64 points)
@@ -560,30 +561,51 @@ void writeProviderEmotesCache(const QString &id, const QString &provider,
 bool readProviderEmotesCache(const QString &id, const QString &provider,
                              const std::function<void(QJsonDocument)> &callback)
 {
-    QString cacheKey = id % "." % provider;
-    QFile responseCache(getApp()->getPaths().cacheFilePath(cacheKey));
-
-    if (responseCache.open(QIODevice::ReadOnly))
+    if (!callback)
     {
+        return false;
+    }
+
+    const auto cachePath =
+        getApp()->getPaths().cacheFilePath(id % "." % provider);
+    if (!QFileInfo::exists(cachePath))
+    {
+        return false;
+    }
+
+    auto *pool = QThreadPool::globalInstance();
+    if (pool == nullptr)
+    {
+        return false;
+    }
+
+    auto stored =
+        std::make_shared<std::function<void(QJsonDocument)>>(callback);
+    pool->start([cachePath, id, provider, stored] {
+        QFile responseCache(cachePath);
+        if (!responseCache.open(QIODevice::ReadOnly))
+        {
+            return;
+        }
+
         QJsonParseError parseError;
         auto doc = QJsonDocument::fromJson(qUncompress(responseCache.readAll()),
                                            &parseError);
-
         if (parseError.error != QJsonParseError::NoError)
         {
             qCWarning(chatterinoCache)
                 << "Emote cache " << id << "." << provider
                 << " parsing failed: " << parseError.errorString();
         }
+        else
+        {
+            qCDebug(chatterinoCache)
+                << "Loaded emote cache: " << id << "." << provider;
+        }
 
-        qCDebug(chatterinoCache)
-            << "Loaded emote cache: " << id << "." << provider;
-        callback(doc);
-        return true;
-    }
-
-    // If the API call fails, we need to know if loading cached emotes was successful
-    return false;
+        (*stored)(std::move(doc));
+    });
+    return true;
 }
 
 std::pair<QStringView, QStringView> splitOnce(QStringView haystack,

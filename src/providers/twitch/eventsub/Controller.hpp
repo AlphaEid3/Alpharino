@@ -134,6 +134,7 @@ private:
             Unsubscribing,
         } state = State::Unsubscribed;
 
+        std::shared_ptr<IHelix> helix;
         int32_t refCount = 0;
         uint64_t generation = 0;
         bool inFlight = false;
@@ -169,7 +170,6 @@ public:
 
     void setQuitting() override
     {
-
     }
 
     [[nodiscard]] SubscriptionHandle subscribe(
@@ -193,4 +193,4 @@ public:
     }
 };
 
-}
+}  // namespace chatterino::eventsub

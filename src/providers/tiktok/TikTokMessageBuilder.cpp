@@ -75,6 +75,14 @@ QString eventText(const TikTokEvent &event, const TikTokChannel &channel)
         return event.value > 1 ? u"subscribed for %1 months"_s.arg(event.value)
                                : u"subscribed"_s;
     }
+    if (event.kind == TikTokEvent::Kind::Follow)
+    {
+        return u"followed"_s;
+    }
+    if (event.kind == TikTokEvent::Kind::Share)
+    {
+        return u"shared the live"_s;
+    }
     return event.text;
 }
 
@@ -144,11 +152,12 @@ void appendText(MessageBuilder &builder, TikTokChannel *channel,
         }
     }
 }
-}
+}  // namespace
 
-TikTokUsernameElement::TikTokUsernameElement(
-    const QString &text, MessageElementFlags flags, MessageColor color,
-    FontStyle font, QString avatarUrl)
+TikTokUsernameElement::TikTokUsernameElement(const QString &text,
+                                             MessageElementFlags flags,
+                                             MessageColor color, FontStyle font,
+                                             QString avatarUrl)
     : TextElement(text, flags, color, font)
     , avatarUrl_(std::move(avatarUrl))
 {
@@ -176,7 +185,9 @@ std::pair<MessagePtrMut, HighlightAlert> makeTikTokMessage(
 {
     const bool gift = event.kind == TikTokEvent::Kind::Gift;
     const bool subscription = event.kind == TikTokEvent::Kind::Subscription;
-    const bool support = gift || subscription;
+    const bool social = event.kind == TikTokEvent::Kind::Follow ||
+                        event.kind == TikTokEvent::Kind::Share;
+    const bool support = gift || subscription || social;
     const auto text = eventText(event, *channel);
     if (text.isEmpty() &&
         std::ranges::none_of(event.emotes, [](const auto &emote) {
@@ -284,7 +295,7 @@ std::pair<MessagePtrMut, HighlightAlert> makeTikTokMessage(
             }
         }
     }
-    else if (subscription)
+    else if (subscription || social)
     {
         builder.emplace<TextElement>(text, MessageElementFlag::Text,
                                      MessageColor::Text,
@@ -375,4 +386,4 @@ std::pair<MessagePtrMut, HighlightAlert> makeTikTokMessage(
     }
     return {builder.release(), alert};
 }
-}
+}  // namespace chatterino

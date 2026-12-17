@@ -34,6 +34,8 @@ public:
         ViewThread,
         JumpToMessage,
         AcknowledgeChatWarning,
+        MuteSharedChatSource,
+        OpenUnbanRequest,
     };
 
     Link();
@@ -46,4 +48,4 @@ public:
     bool isUrl() const;
 };
 
-}
+}  // namespace chatterino

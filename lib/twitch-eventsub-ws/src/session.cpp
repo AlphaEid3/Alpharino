@@ -80,6 +80,19 @@ const NotificationHandlers NOTIFICATION_HANDLERS{
         },
     },
     {
+        {"channel.follow", "2"},
+        [](const auto &metadata, const auto &jv, auto &listener) {
+            auto oPayload =
+                parsePayload<payload::channel_follow::v2::Payload>(jv);
+            if (!oPayload)
+            {
+                return oPayload.error();
+            }
+            listener->onChannelFollow(metadata, *oPayload);
+            return boost::system::error_code{};
+        },
+    },
+    {
         {"stream.online", "1"},
         [](const auto &metadata, const auto &jv, auto &listener) {
             auto oPayload =
@@ -233,6 +246,24 @@ const NotificationHandlers NOTIFICATION_HANDLERS{
                 return oPayload.error();
             }
             listener->onChannelChatUserMessageUpdate(metadata, *oPayload);
+            return boost::system::error_code{};
+        },
+    },
+    {
+        {"channel.unban_request.create", "1"},
+        [](const auto &metadata, const auto &jv, auto &listener) {
+            (void)metadata;
+            (void)jv;
+            (void)listener;
+            return boost::system::error_code{};
+        },
+    },
+    {
+        {"channel.unban_request.resolve", "1"},
+        [](const auto &metadata, const auto &jv, auto &listener) {
+            (void)metadata;
+            (void)jv;
+            (void)listener;
             return boost::system::error_code{};
         },
     },

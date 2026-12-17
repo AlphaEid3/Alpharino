@@ -10,6 +10,10 @@
 #include <pajlada/signals/signal.hpp>
 #include <pajlada/signals/signalholder.hpp>
 
+class QLabel;
+class QLayout;
+class QPushButton;
+
 namespace chatterino {
 
 class PixmapButton;
@@ -50,6 +54,8 @@ private:
     void addLayout();
     void onAccountSelected();
     void addMenuBar();
+    void addUpdateNotice(QLayout *layout);
+    void refreshUpdateNotice();
 
     WindowType type_;
 
@@ -60,9 +66,13 @@ private:
     pajlada::Signals::SignalHolder signalHolder_;
 
     PixmapButton *streamerModeTitlebarIcon_ = nullptr;
+    QWidget *updateNotice_ = nullptr;
+    QLabel *updateNoticeLabel_ = nullptr;
+    QPushButton *updateNowButton_ = nullptr;
+    QLabel *updateNotesLabel_ = nullptr;
     void updateStreamerModeIcon();
 
     friend class Notebook;
 };
 
-}
+}  // namespace chatterino

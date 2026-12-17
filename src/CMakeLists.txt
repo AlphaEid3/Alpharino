@@ -88,8 +88,18 @@ set(SOURCE_FILES
 
         controllers/automod/AutoModReviewController.cpp
         controllers/automod/AutoModReviewController.hpp
+        controllers/chat/BlockedTerms.cpp
+        controllers/chat/BlockedTerms.hpp
         controllers/chat/ChatAutomationController.cpp
         controllers/chat/ChatAutomationController.hpp
+        controllers/chat/ChatPace.cpp
+        controllers/chat/ChatPace.hpp
+        controllers/chat/EmoteUsageStats.cpp
+        controllers/chat/EmoteUsageStats.hpp
+        controllers/chat/HotChat.cpp
+        controllers/chat/HotChat.hpp
+        controllers/commands/builtin/Baseline.cpp
+        controllers/commands/builtin/Baseline.hpp
         controllers/commands/builtin/chatterino/Debugging.cpp
         controllers/commands/builtin/chatterino/Debugging.hpp
         controllers/commands/builtin/Misc.cpp
@@ -378,6 +388,8 @@ set(SOURCE_FILES
 
         debug/Benchmark.cpp
         debug/Benchmark.hpp
+        debug/GuiStallMonitor.cpp
+        debug/GuiStallMonitor.hpp
 
         messages/AsciiArt.cpp
         messages/AsciiArt.hpp
@@ -440,6 +452,9 @@ set(SOURCE_FILES
 
         providers/badgehq/BadgeHQBadges.cpp
         providers/badgehq/BadgeHQBadges.hpp
+
+        providers/baseline/BaselineClient.cpp
+        providers/baseline/BaselineClient.hpp
 
         providers/bluzyrino/BluzyrinoBadges.cpp
         providers/bluzyrino/BluzyrinoBadges.hpp
@@ -534,6 +549,9 @@ set(SOURCE_FILES
         providers/moltorino/MoltorinoUpdater.cpp
         providers/moltorino/MoltorinoUpdater.hpp
 
+        providers/alpharino/AlpharinoUpdater.cpp
+        providers/alpharino/AlpharinoUpdater.hpp
+
         providers/potat/PotatCommands.cpp
         providers/potat/PotatCommands.hpp
         providers/repetitions/RepeatedMessageDetector.cpp
@@ -594,6 +612,8 @@ set(SOURCE_FILES
         providers/translation/TranslationCredentials.cpp
         providers/translation/TranslationRequest.cpp
         providers/translation/TranslationRequest.hpp
+        providers/translation/HoverTranslate.cpp
+        providers/translation/HoverTranslate.hpp
         providers/translation/Translator.cpp
         providers/translation/Translator.hpp
 
@@ -631,6 +651,10 @@ set(SOURCE_FILES
         providers/seventv/eventapi/Subscription.cpp
         providers/seventv/eventapi/Subscription.hpp
 
+        providers/twitch/ActivityChannel.cpp
+        providers/twitch/ActivityChannel.hpp
+        providers/twitch/ActivityFeed.cpp
+        providers/twitch/ActivityFeed.hpp
         providers/twitch/ChannelManagement.cpp
         providers/twitch/ChannelManagement.hpp
         providers/twitch/ChannelPointReward.cpp
@@ -639,11 +663,20 @@ set(SOURCE_FILES
         providers/twitch/IrcMessageHandler.hpp
         providers/twitch/ModerationActionLogs.cpp
         providers/twitch/ModerationActionLogs.hpp
+        providers/twitch/ModerationHistory.cpp
+        providers/twitch/ModerationHistory.hpp
+        providers/twitch/ModerationHistoryFormat.cpp
+        providers/twitch/PublicLogArchive.cpp
+        providers/twitch/PublicLogArchive.hpp
+        providers/twitch/PublicLogParse.cpp
+        providers/twitch/PublicLogParse.hpp
         providers/twitch/PubSubClient.cpp
         providers/twitch/PubSubClient.hpp
         providers/twitch/PubSubManager.cpp
         providers/twitch/PubSubManager.hpp
         providers/twitch/PubSubMessages.hpp
+        providers/twitch/UnbanRequestClient.cpp
+        providers/twitch/UnbanRequestClient.hpp
         providers/twitch/TwitchAccount.cpp
         providers/twitch/TwitchAccount.hpp
         providers/twitch/TwitchAccountManager.cpp
@@ -944,6 +977,8 @@ set(SOURCE_FILES
 
         widgets/dialogs/BadgePickerDialog.cpp
         widgets/dialogs/BadgePickerDialog.hpp
+        widgets/dialogs/BaselineBansPopup.cpp
+        widgets/dialogs/BaselineBansPopup.hpp
         widgets/dialogs/ChannelFilterEditorDialog.cpp
         widgets/dialogs/ChannelFilterEditorDialog.hpp
         widgets/dialogs/ChannelManagementDialog.cpp
@@ -964,6 +999,8 @@ set(SOURCE_FILES
         widgets/dialogs/EditUserNotesDialog.hpp
         widgets/dialogs/EmotePopup.cpp
         widgets/dialogs/EmotePopup.hpp
+        widgets/dialogs/LogSearchDialog.cpp
+        widgets/dialogs/LogSearchDialog.hpp
 
         widgets/dialogs/font/FontDialog.cpp
         widgets/dialogs/font/FontDialog.hpp
@@ -1006,6 +1043,8 @@ set(SOURCE_FILES
         widgets/dialogs/RestoreBackupsDialog.hpp
         widgets/dialogs/RewardRequestQueueDialog.cpp
         widgets/dialogs/RewardRequestQueueDialog.hpp
+        widgets/dialogs/ActivityPage.cpp
+        widgets/dialogs/ActivityPage.hpp
         widgets/dialogs/SelectChannelDialog.cpp
         widgets/dialogs/SelectChannelDialog.hpp
         widgets/dialogs/SelectChannelFiltersDialog.cpp
@@ -1018,6 +1057,8 @@ set(SOURCE_FILES
         widgets/dialogs/TikTokLoginPage.hpp
         widgets/dialogs/TranslationProviderDialog.cpp
         widgets/dialogs/TranslationProviderDialog.hpp
+        widgets/dialogs/UnbanRequestHelperDialog.cpp
+        widgets/dialogs/UnbanRequestHelperDialog.hpp
         widgets/dialogs/UnbanRequestsDialog.cpp
         widgets/dialogs/UnbanRequestsDialog.hpp
         widgets/dialogs/UpdateDialog.cpp
@@ -1219,8 +1260,14 @@ source_group(TREE ${CMAKE_SOURCE_DIR} FILES ${SOURCE_FILES})
 # Add autogenerated files
 list(APPEND SOURCE_FILES ${RES_AUTOGEN_FILES})
 
+set(ALPHARINO_VERSION "2026.12.17.1" CACHE STRING
+    "Alpharino portable release version (YYYY.MM.DD.N)")
+
 set_source_files_properties(providers/moltorino/MoltorinoUpdater.cpp PROPERTIES
     COMPILE_DEFINITIONS "MOLTORINO_DEFAULT_UPDATE_CHANNEL=\"${MOLTORINO_UPDATE_CHANNEL}\""
+)
+set_source_files_properties(providers/alpharino/AlpharinoUpdater.cpp PROPERTIES
+    COMPILE_DEFINITIONS "ALPHARINO_VERSION=\"${ALPHARINO_VERSION}\""
 )
 
 add_library(${LIBRARY_PROJECT} OBJECT ${SOURCE_FILES})
@@ -1462,7 +1509,7 @@ if (BUILD_APP)
     target_link_libraries(${EXECUTABLE_PROJECT} PUBLIC ${LIBRARY_PROJECT})
 
     set_target_directory_hierarchy(${EXECUTABLE_PROJECT})
-    set_target_properties(${EXECUTABLE_PROJECT} PROPERTIES OUTPUT_NAME "Moltorino7")
+    set_target_properties(${EXECUTABLE_PROJECT} PROPERTIES OUTPUT_NAME "Alpharino")
 
     set(MOLTORINO_MEDIA_TOOLS_DIR "${CMAKE_BINARY_DIR}/bin/support/media" CACHE PATH
         "Directory containing the bundled ffmpeg, ffprobe and licenses")
@@ -1497,7 +1544,7 @@ if (BUILD_APP)
                     "$<TARGET_FILE_DIR:${EXECUTABLE_PROJECT}>/licenses/WebView2.txt" VERBATIM)
         endif()
     elseif(APPLE)
-        set(media_install_dir bin/Moltorino7.app/Contents/MacOS/support/media)
+        set(media_install_dir bin/Alpharino.app/Contents/MacOS/support/media)
     else()
         set(media_install_dir bin/support/media)
     endif()
@@ -1600,12 +1647,12 @@ if (BUILD_APP)
                 )
 
         install(FILES ${CMAKE_SOURCE_DIR}/resources/com.chatterino.chatterino.desktop
-                RENAME com.moltobenne.moltorino.desktop
+                RENAME com.alphaeid3.alpharino.desktop
                 DESTINATION share/applications
                 )
 
         install(FILES ${CMAKE_SOURCE_DIR}/resources/icon.png
-                RENAME com.moltobenne.moltorino.png
+                RENAME com.alphaeid3.alpharino.png
                 DESTINATION share/icons/hicolor/256x256/apps
                 )
     endif ()
@@ -1616,9 +1663,9 @@ if (BUILD_APP)
             set(_velopack_license_destination licenses)
             set(_velopack_identity_destination .)
         elseif(APPLE)
-            set(_velopack_runtime_destination bin/Moltorino7.app/Contents/Frameworks)
-            set(_velopack_license_destination bin/Moltorino7.app/Contents/Resources/licenses)
-            set(_velopack_identity_destination bin/Moltorino7.app/Contents/MacOS)
+            set(_velopack_runtime_destination bin/Alpharino.app/Contents/Frameworks)
+            set(_velopack_license_destination bin/Alpharino.app/Contents/Resources/licenses)
+            set(_velopack_identity_destination bin/Alpharino.app/Contents/MacOS)
         else()
             set(_velopack_runtime_destination lib)
             set(_velopack_license_destination share/licenses/moltorino)
@@ -1668,11 +1715,11 @@ if(WIN32)
     if(MOLTORINO_WINDOWS_APP_ID)
         set(_moltorino_windows_app_id "${MOLTORINO_WINDOWS_APP_ID}")
     elseif(NOT TARGET Velopack::Velopack)
-        set(_moltorino_windows_app_id "Moltorino.SourceBuild")
+        set(_moltorino_windows_app_id "AlphaEid3.Alpharino")
     elseif(MOLTORINO_UPDATE_CHANNEL STREQUAL "internal")
-        set(_moltorino_windows_app_id "MoltoBenne.Moltorino7UpdaterTest")
+        set(_moltorino_windows_app_id "AlphaEid3.Alpharino.Internal")
     else()
-        set(_moltorino_windows_app_id "MoltoBenne.Moltorino7")
+        set(_moltorino_windows_app_id "AlphaEid3.Alpharino")
     endif()
     target_compile_definitions(${VERSION_PROJECT} PRIVATE
         MOLTORINO_WINDOWS_APP_ID="${_moltorino_windows_app_id}")
@@ -1777,8 +1824,8 @@ if (APPLE AND BUILD_APP)
     set_target_properties(${EXECUTABLE_PROJECT} PROPERTIES MACOSX_BUNDLE TRUE)
     set_target_properties(${EXECUTABLE_PROJECT}
         PROPERTIES
-        MACOSX_BUNDLE_BUNDLE_NAME "Moltorino"
-        MACOSX_BUNDLE_GUI_IDENTIFIER "app.moltobenne.moltorino7"
+        MACOSX_BUNDLE_BUNDLE_NAME "Alpharino"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "app.alphaeid3.alpharino"
         MACOSX_BUNDLE_LONG_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
@@ -1825,7 +1872,9 @@ if (WIN32)
     target_link_libraries(${LIBRARY_PROJECT}
         PUBLIC
         WinToast
-        crypt32)
+        crypt32
+        dbghelp
+        psapi)
 endif ()
 
 target_link_libraries(${LIBRARY_PROJECT}
@@ -1864,7 +1913,8 @@ if (MSVC)
     #   - Enable all optimizations - by default when /DEBUG is specified,
     #     these optimizations will be disabled. We need /DEBUG to generate a PDB.
     # See https://gitlab.kitware.com/cmake/cmake/-/issues/20812 for more details.
-    set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "/DEBUG /INCREMENTAL:NO /OPT:REF,ICF,LBR")
+    # /OPT:LBR is ARM-only. The Windows tests link with lld, which rejects it.
+    set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "/DEBUG /INCREMENTAL:NO /OPT:REF,ICF")
 
     # Use the function inlining level from 'Release' mode (2).
     string(REPLACE "/Ob1" "/Ob2" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")

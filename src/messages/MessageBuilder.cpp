@@ -33,9 +33,8 @@
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/ffz/FfzEmotes.hpp"
 #include "providers/ffzap/FfzApBadges.hpp"
-#include "providers/jilchat/JilChatBadges.hpp"
-#include "providers/wydios/WydiosBadges.hpp"
 #include "providers/homies/HomiesBadges.hpp"
+#include "providers/jilchat/JilChatBadges.hpp"
 #include "providers/links/LinkResolver.hpp"
 #include "providers/moltorino/MoltorinoSupporterBadges.hpp"
 #include "providers/pronouns/Pronouns.hpp"
@@ -54,6 +53,7 @@
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/twitch/TwitchUsers.hpp"
 #include "providers/twitch/UserColor.hpp"
+#include "providers/wydios/WydiosBadges.hpp"
 #include "singletons/Resources.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/StreamerMode.hpp"
@@ -216,8 +216,7 @@ bool hasBadge(const QString &badges, const QString &badgeName)
     return false;
 }
 
-char32_t codePointBefore(const QString &text, qsizetype end,
-                         qsizetype &start)
+char32_t codePointBefore(const QString &text, qsizetype end, qsizetype &start)
 {
     start = end - 1;
     const auto last = text.at(start).unicode();
@@ -294,8 +293,8 @@ void appendRepeatedMessageCounter(MessageBuilder &builder, Channel *channel,
         .channelCanModerate = channel->hasModRights(),
         .senderIsModerator = tags.getOrEmpty("user-type") == u"mod"_s ||
                              hasBadge(badges, u"moderator"_s),
-        .senderIsBroadcaster = senderIsBroadcaster ||
-                               hasBadge(badges, u"broadcaster"_s),
+        .senderIsBroadcaster =
+            senderIsBroadcaster || hasBadge(badges, u"broadcaster"_s),
         .senderIsVip = hasBadge(badges, u"vip"_s),
     };
 
@@ -578,7 +577,7 @@ void appendBadges(MessageBuilder *builder,
                 auto infoValue = badgeInfoIt->second;
                 auto predictionText =
                     parseTagString(infoValue)  // standard IRC escapes
-                        .replace("⸝", ",");  // twitch's comma escape
+                        .replace("⸝", ",");    // twitch's comma escape
                 // Careful, the first character is RIGHT LOW PARAPHRASE BRACKET or U+2E1D, which just looks like a comma
 
                 tooltip = QString("Predicted %1").arg(predictionText);
@@ -1466,8 +1465,8 @@ void MessageBuilder::triggerHighlights(const Channel *channel,
         return;
     }
 
-    actuallyTriggerHighlights(channelName, alert.playSound,
-                              alert.customSound, alert.windowAlert);
+    actuallyTriggerHighlights(channelName, alert.playSound, alert.customSound,
+                              alert.windowAlert);
 
     if (alert.playSound)
     {
@@ -2021,21 +2020,8 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
                 channel->weak_from_this());
         }
 
-        const auto firstVanityBadge = builder.message().elements.size();
-        builder.appendTwitchBadges(tags, twitchChannel);
-
-        builder.appendChatterinoBadges(userID);
-        builder.appendFfzBadges(twitchChannel, userID);
-        builder.appendFfzApBadge(userID);
-        builder.appendBttvBadges(userID);
-        builder.appendBluzyrinoBadges(userID);
-        builder.appendJilChatBadges(userID);
-        builder.appendWydiosBadges(userID);
-        builder.appendBadgeHQBadges(userID);
-        builder.appendMoltorinoBadges(userID);
-        builder.appendSeventvBadges(userID);
-        builder.appendHomiesBadges(userID, senderIsCurrentUser);
-        builder.applyVanityBadgeLayout(userID, firstVanityBadge);
+        builder.appendUserBadges(tags, twitchChannel, userID,
+                                 senderIsCurrentUser);
 
         if (getSettings()->showPronounsInChat)
         {
@@ -3597,9 +3583,21 @@ void MessageBuilder::appendTwitchBadges(Communi::TagsRef tags,
             }
         }
 
-        this->emplace<BadgeElement>(
+        auto *sharedBadge = this->emplace<BadgeElement>(
             makeSharedChatBadge(sourceName, sourceProfilePicture, sourceLogin),
             MessageElementFlag::BadgeSharedChannel);
+        if (!sourceId.isEmpty())
+        {
+            auto tooltip = QStringLiteral("Shared message");
+            if (!sourceName.isEmpty())
+            {
+                tooltip += QStringLiteral(" from ") + sourceName;
+            }
+            tooltip += QStringLiteral(
+                ". Click to hide messages from this channel in this split.");
+            sharedBadge->setTooltip(tooltip);
+            sharedBadge->setLink({Link::MuteSharedChatSource, sourceId});
+        }
 
         const auto sourceBadges = parseBadgeTag(tags, "source-badges");
         auto sourceAuthorityBadges = std::vector<TwitchBadge>{};
@@ -3632,6 +3630,77 @@ void MessageBuilder::appendTwitchBadges(Communi::TagsRef tags,
 
     auto badgeInfos = parseBadgeInfoTag(tags);
     appendBadges(this, badges, badgeInfos, twitchChannel);
+}
+
+void MessageBuilder::appendUsernameElement(const QString &login,
+                                           const QString &displayName,
+                                           MessageColor color)
+{
+    auto &message = this->message();
+    message.loginName = login;
+    if (displayName.isEmpty() ||
+        QString::compare(displayName, login, Qt::CaseInsensitive) == 0)
+    {
+        message.displayName = displayName.isEmpty() ? login : displayName;
+    }
+    else
+    {
+        message.displayName = login;
+        message.localizedName = displayName;
+    }
+
+    this->emplace<TextElement>(stylizeUsername(message.displayName, message),
+                               MessageElementFlag::Username, color,
+                               FontStyle::ChatMediumBold)
+        ->setLink({Link::UserInfo, login});
+}
+
+void MessageBuilder::appendUserText(Communi::TagsRef tags,
+                                    TwitchChannel *twitchChannel,
+                                    const QString &userID, QString &text,
+                                    int bits)
+{
+    if (text.isEmpty())
+    {
+        return;
+    }
+
+    TextState state{
+        .twitchChannel = twitchChannel,
+        .userID = userID,
+        .hasBits = bits > 0,
+        .bitsLeft = bits,
+    };
+    auto twitchEmotes = parseTwitchEmotes(tags, text, 0);
+    auto twitchGifs = parseTwitchGifs(tags, text, 0);
+    processIgnorePhrases(*getSettings()->ignoredMessages.readOnly(), text,
+                         twitchEmotes, &twitchGifs);
+    std::ranges::sort(twitchEmotes, [](const auto &a, const auto &b) {
+        return a.start < b.start;
+    });
+
+    this->addWords(text.split(' '), twitchEmotes, twitchGifs, state);
+}
+
+void MessageBuilder::appendUserBadges(Communi::TagsRef tags,
+                                      TwitchChannel *twitchChannel,
+                                      const QString &userID, bool isCurrentUser)
+{
+    const auto firstVanityBadge = this->message().elements.size();
+    this->appendTwitchBadges(tags, twitchChannel);
+
+    this->appendChatterinoBadges(userID);
+    this->appendFfzBadges(twitchChannel, userID);
+    this->appendFfzApBadge(userID);
+    this->appendBttvBadges(userID);
+    this->appendBluzyrinoBadges(userID);
+    this->appendJilChatBadges(userID);
+    this->appendWydiosBadges(userID);
+    this->appendBadgeHQBadges(userID);
+    this->appendMoltorinoBadges(userID);
+    this->appendSeventvBadges(userID);
+    this->appendHomiesBadges(userID, isCurrentUser);
+    this->applyVanityBadgeLayout(userID, firstVanityBadge);
 }
 
 void MessageBuilder::appendChatterinoBadges(const QString &userID)
@@ -3767,8 +3836,8 @@ void MessageBuilder::applyVanityBadgeLayout(const QString &userID,
     const auto customRankCount = requestedRanks.size();
     const auto defaultRank = [](const QString &slot) {
         static constexpr std::array<QStringView, 16> order{
-            u"ta", u"ts", u"tv", u"tp", u"c",  u"ff", u"fa", u"bt",
-            u"bl", u"jc", u"wy", u"bh", u"m",  u"7",  u"hc", u"hs",
+            u"ta", u"ts", u"tv", u"tp", u"c", u"ff", u"fa", u"bt",
+            u"bl", u"jc", u"wy", u"bh", u"m", u"7",  u"hc", u"hs",
         };
         return static_cast<int>(std::ranges::find(order, slot) - order.begin());
     };
@@ -3890,10 +3959,8 @@ void MessageBuilder::appendWydiosBadges(const QString &userID)
     }
     for (const auto &badge : provider->getBadges({userID}))
     {
-        this->emplace<BadgeElement>(
-            badge, MessageElementFlag::BadgeWydios);
-        this->message().externalBadges.emplace_back(
-            badge->name.string);
+        this->emplace<BadgeElement>(badge, MessageElementFlag::BadgeWydios);
+        this->message().externalBadges.emplace_back(badge->name.string);
     }
 }
 

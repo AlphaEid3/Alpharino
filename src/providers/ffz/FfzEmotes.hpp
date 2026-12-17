@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -35,7 +36,7 @@ EmoteMap parseChannelEmotes(const QJsonObject &jsonRoot);
 
 FfzChannelBadgeMap parseChannelBadges(const QJsonObject &badgeRoot);
 
-}
+}  // namespace ffz::detail
 
 class FfzEmotes final
 {
@@ -56,9 +57,10 @@ public:
 
 private:
     Atomic<std::shared_ptr<const EmoteMap>> global_;
+    std::uint64_t loadEpoch_{0};
 
     std::vector<std::unique_ptr<pajlada::Signals::ScopedConnection>>
         managedConnections;
 };
 
-}
+}  // namespace chatterino

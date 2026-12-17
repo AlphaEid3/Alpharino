@@ -431,6 +431,13 @@ private:
         const MessageLayoutPtr &layout);
     void translateMessage(const MessagePtr &message);
     void maybeAutoTranslateMessage(const MessagePtr &message);
+    void cancelHoverTranslation();
+    /// Shows a cached English tooltip, or starts one after a short hover.
+    /// Returns true when the translation tooltip is on screen.
+    bool offerHoverTranslation(const MessagePtr &message, bool textHover);
+    void presentHoverTranslation(const QString &language,
+                                 const QString &english, bool englishSource,
+                                 bool unavailable, bool forced);
 
     int getLayoutWidth() const;
     float effectiveBadgeScale() const;
@@ -463,6 +470,7 @@ private:
     ChannelViewID id_{};
 
     bool layoutQueued_ = false;
+    bool appendLayoutScheduled_ = false;
     std::weak_ptr<const Message> lastClearedMessage_;
     bool bufferInvalidationQueued_ = false;
 
@@ -567,6 +575,9 @@ private:
     QPointF currentMousePosition_;
     QTimer scrollTimer_;
 
+    QTimer connectionMessageTimer_;
+    void scheduleConnectionMessageHiding();
+
     // We're only interested in the pointer, not the contents
     MessageLayout *highlightedMessage_ = nullptr;
     QVariantAnimation highlightAnimation_;
@@ -635,6 +646,8 @@ private:
     void scrollUpdateRequested();
 
     TooltipWidget *tooltipWidget_{};
+    uint64_t hoverTranslateGeneration_ = 0;
+    QString hoverTranslateKey_;
 
     /// Pointer to a link info that hasn't loaded yet
     QPointer<LinkInfo> pendingLinkInfo_;

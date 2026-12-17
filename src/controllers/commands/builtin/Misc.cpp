@@ -21,15 +21,16 @@
 #include "providers/kick/KickChatServer.hpp"
 #include "providers/moltorino/MoltorinoAuth.hpp"
 #include "providers/moltorino/MoltorinoFeatureFlags.hpp"
-#include "providers/twitch/ModerationActionLogs.hpp"
+#include "providers/translation/Translator.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/api/TwitchGql.hpp"
+#include "providers/twitch/ModerationActionLogs.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchCommon.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/twitch/TwitchNameHistory.hpp"
-#include "providers/translation/Translator.hpp"
 #include "providers/youtube/YouTubeAccount.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/WindowManager.hpp"
@@ -42,7 +43,7 @@
 #include "widgets/dialogs/ChatAutomationDialog.hpp"
 #include "widgets/dialogs/CrossBanDialog.hpp"
 #include "widgets/dialogs/ModerationReportDialog.hpp"
-#include "widgets/dialogs/UnbanRequestsDialog.hpp"
+#include "widgets/dialogs/UnbanRequestHelperDialog.hpp"
 #include "widgets/dialogs/VanityDialog.hpp"
 #if MOLTORINO_ENABLE_CHANNEL_POINT_REWARDS
 #    include "widgets/dialogs/RewardRequestQueueDialog.hpp"
@@ -143,17 +144,20 @@ bool splitContainsChannel(const Split *split, const ChannelPtr &channel)
         return false;
     }
 
+    auto matches = [&](const ChannelPtr &displayed) {
+        auto *feed = dynamic_cast<activityfeed::Feed *>(displayed.get());
+        return displayed == channel ||
+               (feed && feed->sources().contains(channel));
+    };
     const auto displayed = split->getChannel();
-    if (displayed == channel)
+    if (auto *multi = dynamic_cast<MultiChannel *>(displayed.get()))
     {
-        return true;
+        return displayed == channel ||
+               std::ranges::any_of(multi->channels(), [&](const auto &child) {
+                   return matches(child.channel);
+               });
     }
-    const auto *multi = dynamic_cast<const MultiChannel *>(displayed.get());
-    return multi != nullptr &&
-           std::ranges::any_of(multi->channels(),
-                               [&channel](const auto &child) {
-                                   return child.channel == channel;
-                               });
+    return matches(displayed);
 }
 
 bool hiddenCommandTargetsCurrentAccount(HiddenUserPlatform platform,
@@ -532,8 +536,7 @@ void addTranslationSystemMessage(const ChannelPtr &channel,
 
 QString runTranslatePreviewCommand(const CommandContext &ctx,
                                    const QString &targetLanguage,
-                                   const QString &message,
-                                   const QString &usage)
+                                   const QString &message, const QString &usage)
 {
     if (ctx.channel == nullptr)
     {
@@ -548,8 +551,8 @@ QString runTranslatePreviewCommand(const CommandContext &ctx,
 
     requestTextTranslation(
         message, targetLanguage, nullptr,
-        [channel = ctx.channel, targetLanguage](
-            const TranslationResult &result) {
+        [channel = ctx.channel,
+         targetLanguage](const TranslationResult &result) {
             addTranslationSystemMessage(channel, result, targetLanguage);
         },
         [channel = ctx.channel](const QString &) {
@@ -614,8 +617,7 @@ void runNameHistoryLookup(const ChannelPtr &channel, const QString &userId,
         return;
     }
 
-    if (const auto cached =
-            getCachedTwitchNameHistory(userId, expectedLogin))
+    if (const auto cached = getCachedTwitchNameHistory(userId, expectedLogin))
     {
         addNameHistorySystemMessage(channel, *cached);
         return;
@@ -653,7 +655,7 @@ void runFollowMutation(const ChannelPtr &channel,
             selectedTwitchUserMatches(requestUserId, requestLogin) &&
             (twitchChannel->roomId() == targetId ||
              twitchChannel->getName().compare(targetLogin,
-                                               Qt::CaseInsensitive) == 0))
+                                              Qt::CaseInsensitive) == 0))
         {
             std::optional<QDateTime> followedAt;
             if (!unfollow)
@@ -667,7 +669,8 @@ void runFollowMutation(const ChannelPtr &channel,
             unfollow ? QString("You unfollowed %1.").arg(targetName)
                      : QString("You followed %1.").arg(targetName));
     };
-    auto failureCallback = [channel, targetName, unfollow](const QString &error) {
+    auto failureCallback = [channel, targetName,
+                            unfollow](const QString &error) {
         channel->addSystemMessage(
             QString("Failed to %1 %2: %3")
                 .arg(followAction(unfollow), targetName,
@@ -676,7 +679,8 @@ void runFollowMutation(const ChannelPtr &channel,
 
     if (unfollow)
     {
-        TwitchGql::unfollowUser(targetId, auth.token, std::move(successCallback),
+        TwitchGql::unfollowUser(targetId, auth.token,
+                                std::move(successCallback),
                                 std::move(failureCallback));
     }
     else
@@ -731,16 +735,15 @@ QString runFollowCommand(const CommandContext &ctx, bool unfollow)
 
     if (!targetId.isEmpty())
     {
-        runFollowMutation(ctx.channel, auth, targetId,
-                          QString(),
+        runFollowMutation(ctx.channel, auth, targetId, QString(),
                           QString("id:%1").arg(targetId), unfollow);
         return "";
     }
 
     TwitchGql::getUserByLogin(
         targetLogin, auth.token,
-        [channel = ctx.channel, auth, targetLogin, unfollow](
-            std::optional<GqlUser> user) {
+        [channel = ctx.channel, auth, targetLogin,
+         unfollow](std::optional<GqlUser> user) {
             if (!user)
             {
                 channel->addSystemMessage(
@@ -882,16 +885,15 @@ QString logs(const CommandContext &ctx)
         return "";
     }
 
-    QUrl url(QStringLiteral("https://tv.supa.sh/logs"));
+    QUrl url(QStringLiteral("https://lurkology.com/logs"));
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("c"), channelName);
     query.addQueryItem(QStringLiteral("u"), userName);
     url.setQuery(query);
 
     const auto link = url.toString();
-    ctx.channel->addSystemMessage(
-        QStringLiteral("Logs from %1 in %2: %3")
-            .arg(userName, channelName, link));
+    ctx.channel->addSystemMessage(QStringLiteral("Logs from %1 in %2: %3")
+                                      .arg(userName, channelName, link));
 
     return "";
 }
@@ -1109,8 +1111,8 @@ QString translateTo(const CommandContext &ctx)
         return "";
     }
 
-    const auto targetLanguage = translationLanguageCodeFromInput(
-        ctx.words.value(1));
+    const auto targetLanguage =
+        translationLanguageCodeFromInput(ctx.words.value(1));
     if (targetLanguage.isEmpty())
     {
         ctx.channel->addSystemMessage(
@@ -1131,8 +1133,8 @@ QString sayTranslate(const CommandContext &ctx)
         return "";
     }
 
-    const auto targetLanguage = translationLanguageCodeFromInput(
-        ctx.words.value(1));
+    const auto targetLanguage =
+        translationLanguageCodeFromInput(ctx.words.value(1));
     if (targetLanguage.isEmpty())
     {
         ctx.channel->addSystemMessage(
@@ -1367,87 +1369,30 @@ QString unbanRequests(const CommandContext &ctx)
         return "";
     }
 
-    QString target(ctx.words.value(1));
-    if (target.isEmpty())
+    const bool preview = unbanRequestPreviewEnabled();
+    if (ctx.twitchChannel == nullptr || ctx.twitchChannel->isEmpty())
     {
-        if (ctx.channel->getType() == Channel::Type::Twitch &&
-            ctx.twitchChannel != nullptr && !ctx.twitchChannel->isEmpty())
+        if (!preview)
         {
-            target = ctx.twitchChannel->getName();
-        }
-        else
-        {
-            ctx.channel->addSystemMessage("Usage: /unbanrequests [channel]");
+            ctx.channel->addSystemMessage(
+                "Use /unbanrequests in a Twitch channel you moderate.");
             return "";
         }
-    }
-
-    stripChannelName(target);
-    target = target.trimmed().toLower();
-    if (target.isEmpty())
-    {
-        ctx.channel->addSystemMessage("Usage: /unbanrequests [channel]");
-        return "";
-    }
-    QString channelId;
-    if (ctx.twitchChannel != nullptr &&
-        target.compare(ctx.twitchChannel->getName(), Qt::CaseInsensitive) == 0)
-    {
-        channelId = ctx.twitchChannel->roomId();
-    }
-
-    const auto openQueue = [channel = ctx.channel,
-                            target](const QString &resolvedChannelId) {
-        QString error;
-        const auto auth = MoltorinoAuth::resolveModerationToken(
-            resolvedChannelId, target, &error);
-        if (!auth.hasToken())
-        {
-            channel->addSystemMessage(
-                error.isEmpty()
-                    ? MoltorinoAuth::authRequiredMessage("unban requests")
-                    : error);
-            return;
-        }
-        UnbanRequestsDialog::showDialog(
-            resolvedChannelId, target, channel,
-            &getApp()->getWindows()->getMainWindow());
-    };
-
-    if (!channelId.isEmpty())
-    {
-        openQueue(channelId);
+        showUnbanRequestHelper({}, {},
+                               &getApp()->getWindows()->getMainWindow());
         return "";
     }
 
-    QString readError;
-    const auto readAuth = MoltorinoAuth::resolveReadToken(&readError);
-    if (!readAuth.hasToken())
+    if (!preview && !ctx.twitchChannel->hasModRights())
     {
-        ctx.channel->addSystemMessage(readError);
+        ctx.channel->addSystemMessage(
+            "/unbanrequests is only available in channels you moderate.");
         return "";
     }
-    TwitchGql::getUserByLogin(
-        target, readAuth.token,
-        [channel = ctx.channel, target,
-         openQueue](std::optional<GqlUser> user) {
-            if (!user)
-            {
-                channel->addSystemMessage(
-                    QStringLiteral("Could not find Twitch channel %1.")
-                        .arg(target));
-                return;
-            }
-            openQueue(user->id);
-        },
-        [channel = ctx.channel, target](const QString &error) {
-            const auto normalized = MoltorinoAuth::normalizeAuthError(
-                "opening unban requests", error);
-            channel->addSystemMessage(
-                QStringLiteral("Could not open unban requests for #%1: %2")
-                    .arg(target, normalized));
-        });
 
+    showUnbanRequestHelper(ctx.twitchChannel->roomId(),
+                           ctx.twitchChannel->getName(),
+                           &getApp()->getWindows()->getMainWindow());
     return "";
 }
 
@@ -2220,29 +2165,27 @@ QString openUsercard(const CommandContext &ctx)
     {
         currentSplit = nullptr;
         // not possible to use current split, try searching for one
-        const auto &notebook =
-            getApp()->getWindows()->getMainWindow().getNotebook();
-        auto count = notebook.getPageCount();
-        for (int i = 0; i < count; i++)
+        for (auto *window : getApp()->getWindows()->windows())
         {
-            auto *page = notebook.getPageAt(i);
-            auto *container = dynamic_cast<SplitContainer *>(page);
-            assert(container != nullptr);
-            for (auto *split : container->getSplits())
-            {
-                if (splitContainsChannel(split, channel))
+            window->getNotebook().forEachSplit([&](Split *split) {
+                if (!currentSplit && splitContainsChannel(split, channel))
                 {
                     currentSplit = split;
-                    break;
                 }
+            });
+            if (currentSplit)
+            {
+                break;
             }
         }
+    }
 
-        // This would have crashed either way.
-        assert(currentSplit != nullptr &&
-               "something went HORRIBLY wrong with the /usercard "
-               "command. It couldn't find a split for a channel which "
-               "should be open.");
+    if (!currentSplit)
+    {
+        ctx.channel->addSystemMessage(
+            "A usercard can only be displayed for a channel that is "
+            "currently opened in Chatterino.");
+        return "";
     }
 
     auto *userPopup =

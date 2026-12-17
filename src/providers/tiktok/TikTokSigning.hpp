@@ -54,6 +54,8 @@ struct SigningState {
     QString extendedBundleProof;
     QString extendedScmVersion = QStringLiteral("0");
 
+    QString sdkVersion = QStringLiteral("5.3.2");
+    QString bundleVersion = QStringLiteral("1.0.0.417");
     QString extendedProofValue = QStringLiteral("0");
     std::optional<CapturedDynosaurFields> capturedDynosaurFields;
 };
@@ -76,4 +78,4 @@ struct SigningResult {
 [[nodiscard]] SigningResult signExactQuery(
     const QString &query, const QString &body, const SigningState &state,
     const std::optional<DeterministicKeys> &fixtureKeys = std::nullopt);
-}
+}  // namespace chatterino::tiktok

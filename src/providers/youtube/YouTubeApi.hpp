@@ -48,7 +48,7 @@ struct PublicLivePageState {
 
 PublicLivePageState parsePublicLivePage(QByteArrayView page);
 
-}
+}  // namespace youtube::detail
 
 struct YouTubeOwnChannel {
     QString channelID;
@@ -92,7 +92,7 @@ std::optional<QString> findMatchingLiveChatMessageID(
 
 bool shouldResolveLiveChatMessageDelete(const YouTubeApiError &error);
 
-}
+}  // namespace youtube::detail
 
 class YouTubeApi
 {
@@ -106,6 +106,7 @@ public:
 
     static bool isConfigured();
     static bool isOAuthConfigured();
+    static bool isValidSource(const QString &source);
     static QString normalizeSource(const QString &source);
 
     static void resolveSource(const QString &source,
@@ -143,4 +144,4 @@ public:
                           AuthenticatedCallback<void> callback);
 };
 
-}
+}  // namespace chatterino

@@ -9,6 +9,7 @@
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "controllers/recording/ChatRecordingController.hpp"
+#include "providers/alpharino/AlpharinoUpdater.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "singletons/Resources.hpp"
@@ -23,6 +24,7 @@
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/PixmapButton.hpp"
 #include "widgets/buttons/TitlebarButton.hpp"
+#include "widgets/dialogs/LogSearchDialog.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/dialogs/switcher/QuickSwitcherPopup.hpp"
 #include "widgets/dialogs/UpdateDialog.hpp"
@@ -44,12 +46,17 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
+#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QLabel>
 #include <QMenuBar>
 #include <QObject>
 #include <QPalette>
+#include <QPushButton>
 #include <QStandardItemModel>
+#include <QTimer>
 #include <QVBoxLayout>
+#include <QWidget>
 
 namespace chatterino {
 
@@ -90,7 +97,6 @@ Window::Window(WindowType type, QWidget *parent)
         auto lastPopup = getSettings()->lastPopupSize.getValue();
         if (lastPopup.isEmpty())
         {
-
             lastPopup = getSettings()->lastPopupSize.getDefaultValue();
         }
         this->resize(lastPopup.width(), lastPopup.height());
@@ -238,6 +244,7 @@ void Window::addLayout()
 {
     auto *layout = new QVBoxLayout();
 
+    this->addUpdateNotice(layout);
     layout->addWidget(this->notebook_);
     this->getLayoutContainer()->setLayout(layout);
 
@@ -288,7 +295,6 @@ void Window::addCustomTitlebarButtons()
 
 void Window::updateStreamerModeIcon()
 {
-
     if (this->streamerModeTitlebarIcon_ == nullptr)
     {
         return;
@@ -309,7 +315,8 @@ void Window::updateStreamerModeIcon()
         getApp()->getStreamerMode()->isEnabled());
 #else
 
-    assert(false && "Streamer mode TitleBar icon should not exist on non-Windows OSes");
+    assert(false &&
+           "Streamer mode TitleBar icon should not exist on non-Windows OSes");
 
 #endif
 }
@@ -608,8 +615,7 @@ void Window::addShortcuts()
                         "or \"previous\")";
              }
              int newIndex = -1;
-             bool indexIsGenerated =
-                 false;
+             bool indexIsGenerated = false;
 
              auto target = arguments.at(0);
              qCDebug(chatterinoHotkeys) << target;
@@ -739,7 +745,6 @@ void Window::addShortcuts()
              }
              else if (arg == "toggleLiveOnly")
              {
-
                  return "toggleLiveOnly is no longer a valid argument for "
                         "setTabVisibility";
              }
@@ -802,6 +807,13 @@ void Window::addMenuBar()
         this->notebook_->selectPreviousTab();
     });
 
+    windowMenu->addSeparator();
+    QAction *searchLogs =
+        windowMenu->addAction(QString("Search saved logs..."));
+    connect(searchLogs, &QAction::triggered, this, [this] {
+        LogSearchDialog::open(this);
+    });
+
     QMenu *helpMenu = mainMenu->addMenu(QString("Help"));
 
     QAction *helpWiki = helpMenu->addAction(QString("Chatterino Wiki"));
@@ -809,8 +821,20 @@ void Window::addMenuBar()
         QDesktopServices::openUrl(QUrl(LINK_CHATTERINO_WIKI.toString()));
     });
 
-    QAction *helpGithub = helpMenu->addAction(QString("Chatterino GitHub"));
+    QAction *checkUpdates =
+        helpMenu->addAction(QString("Check for Alpharino updates"));
+    connect(checkUpdates, &QAction::triggered, this, [] {
+        getAlpharinoUpdater()->checkForUpdates(true);
+    });
+
+    QAction *helpGithub = helpMenu->addAction(QString("Alpharino on GitHub"));
     connect(helpGithub, &QAction::triggered, this, []() {
+        QDesktopServices::openUrl(
+            QUrl(QStringLiteral("https://github.com/AlphaEid3/Alpharino")));
+    });
+
+    QAction *helpUpstream = helpMenu->addAction(QString("Chatterino 2 source"));
+    connect(helpUpstream, &QAction::triggered, this, []() {
         QDesktopServices::openUrl(QUrl(LINK_CHATTERINO_SOURCE.toString()));
     });
 
@@ -818,6 +842,76 @@ void Window::addMenuBar()
     connect(helpDiscord, &QAction::triggered, this, []() {
         QDesktopServices::openUrl(QUrl(LINK_CHATTERINO_DISCORD.toString()));
     });
+}
+
+void Window::addUpdateNotice(QLayout *layout)
+{
+    this->updateNotice_ = new QWidget(this->getLayoutContainer());
+    auto *row = new QHBoxLayout(this->updateNotice_);
+    row->setContentsMargins(8, 4, 8, 4);
+    row->setSpacing(8);
+
+    this->updateNoticeLabel_ = new QLabel(this->updateNotice_);
+    this->updateNowButton_ =
+        new QPushButton(QStringLiteral("Update now"), this->updateNotice_);
+    this->updateNotesLabel_ = new QLabel(this->updateNotice_);
+    this->updateNotesLabel_->setTextFormat(Qt::RichText);
+    this->updateNotesLabel_->setOpenExternalLinks(true);
+    this->updateNotesLabel_->setTextInteractionFlags(
+        Qt::TextBrowserInteraction);
+
+    row->addWidget(this->updateNoticeLabel_, 1);
+    row->addWidget(this->updateNowButton_);
+    row->addWidget(this->updateNotesLabel_);
+    this->updateNotice_->setAutoFillBackground(true);
+    this->updateNotice_->hide();
+    layout->addWidget(this->updateNotice_);
+
+    QObject::connect(this->updateNowButton_, &QPushButton::clicked, this, [] {
+        getAlpharinoUpdater()->applyUpdate();
+    });
+    this->signalHolder_.managedConnect(getAlpharinoUpdater()->stateChanged,
+                                       [this] {
+                                           this->refreshUpdateNotice();
+                                       });
+}
+
+void Window::refreshUpdateNotice()
+{
+    if (this->updateNotice_ == nullptr)
+    {
+        return;
+    }
+    auto *updater = getAlpharinoUpdater();
+    const bool show = updater->shouldShowNotice();
+    this->updateNoticeLabel_->setText(updater->statusText());
+    const bool canApply =
+        updater->status() == AlpharinoUpdateStatus::UpdateAvailable;
+    this->updateNowButton_->setVisible(canApply);
+    const auto notes = updater->releaseNotesUrl();
+    if (notes.isEmpty())
+    {
+        this->updateNotesLabel_->clear();
+        this->updateNotesLabel_->hide();
+    }
+    else
+    {
+        this->updateNotesLabel_->setText(
+            QStringLiteral("<a href=\"%1\">Release notes</a>")
+                .arg(notes.toHtmlEscaped()));
+        this->updateNotesLabel_->setVisible(show);
+    }
+    this->updateNotice_->setVisible(show);
+    if (updater->status() == AlpharinoUpdateStatus::UpToDate)
+    {
+        QTimer::singleShot(6000, this, [this] {
+            if (getAlpharinoUpdater()->status() ==
+                AlpharinoUpdateStatus::UpToDate)
+            {
+                this->updateNotice_->hide();
+            }
+        });
+    }
 }
 
 void Window::onAccountSelected()
@@ -857,4 +951,4 @@ void Window::onAccountSelected()
     }
 }
 
-}
+}  // namespace chatterino

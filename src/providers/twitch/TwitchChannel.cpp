@@ -16,6 +16,7 @@
 #include "controllers/notifications/NotificationController.hpp"
 #include "controllers/twitch/LiveController.hpp"
 #include "debug/AssertInGuiThread.hpp"
+#include "debug/StartupTrace.hpp"
 #include "messages/Emote.hpp"
 #include "messages/Image.hpp"
 #include "messages/Link.hpp"
@@ -35,6 +36,7 @@
 #include "providers/seventv/SeventvAPI.hpp"
 #include "providers/seventv/SeventvEmotes.hpp"
 #include "providers/seventv/SeventvEventAPI.hpp"
+#include "providers/twitch/ActivityFeed.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/api/TwitchGql.hpp"
 #include "providers/twitch/ChannelPointReward.hpp"
@@ -58,8 +60,8 @@
 #include "widgets/Window.hpp"
 
 #include <IrcConnection>
-#include <QDateTime>
 #include <QDataStream>
+#include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -72,10 +74,12 @@
 #include <rapidjson/document.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace chatterino {
 
@@ -122,6 +126,71 @@ constexpr qint64 LOCALLY_CLEARED_RAID_SUPPRESSION_MS = 120'000;
 const QString CLIPS_LINK("https://clips.twitch.tv/%1");
 const QString CLIPS_FAILURE_CLIPS_UNAVAILABLE_TEXT(
     "Failed to create a clip - clips are temporarily unavailable: %1");
+
+constexpr int HIDDEN_TAB_STARTUP_LOAD_FALLBACK_MS = 4000;
+constexpr int HIDDEN_TAB_STARTUP_LOAD_STAGGER_MS = 80;
+
+struct HiddenStartupGate {
+    std::mutex mutex;
+    std::vector<std::weak_ptr<TwitchChannel>> waiting;
+    bool released = false;
+};
+
+HiddenStartupGate &hiddenStartupGate()
+{
+    static HiddenStartupGate gate;
+    return gate;
+}
+
+void enqueueHiddenStartupLoad(const std::weak_ptr<TwitchChannel> &channel)
+{
+    auto &gate = hiddenStartupGate();
+    std::lock_guard<std::mutex> lock(gate.mutex);
+    if (gate.released)
+    {
+        QTimer::singleShot(0, [channel]() {
+            if (auto tc = channel.lock())
+            {
+                tc->flushDeferredStartupLoads();
+            }
+        });
+        return;
+    }
+    gate.waiting.push_back(channel);
+}
+
+void releaseHiddenStartupLoads()
+{
+    std::vector<std::weak_ptr<TwitchChannel>> waiting;
+    {
+        auto &gate = hiddenStartupGate();
+        std::lock_guard<std::mutex> lock(gate.mutex);
+        if (gate.released)
+        {
+            return;
+        }
+        gate.released = true;
+        waiting.swap(gate.waiting);
+    }
+
+    // Flush live channels first so their chat history loads sooner.
+    std::ranges::stable_partition(waiting, [](const auto &weak) {
+        auto channel = weak.lock();
+        return channel && channel->isLive();
+    });
+
+    int delayMs = 0;
+    for (const auto &channel : waiting)
+    {
+        QTimer::singleShot(delayMs, [channel]() {
+            if (auto tc = channel.lock())
+            {
+                tc->flushDeferredStartupLoads();
+            }
+        });
+        delayMs += HIDDEN_TAB_STARTUP_LOAD_STAGGER_MS;
+    }
+}
 
 QString nativePinErrorText(const QString &action, HelixPinMessageError error,
                            QString message)
@@ -270,9 +339,9 @@ std::shared_ptr<const CheerEmoteSet> cachedCheerEmoteSet(
     }
 
     auto cheerEmoteSet = std::make_shared<CheerEmoteSet>();
-    cheerEmoteSet->regex =
-        QRegularExpression("^" + QRegularExpression::escape(set.prefix) + "([1-9][0-9]*)$",
-                           QRegularExpression::CaseInsensitiveOption);
+    cheerEmoteSet->regex = QRegularExpression(
+        "^" + QRegularExpression::escape(set.prefix) + "([1-9][0-9]*)$",
+        QRegularExpression::CaseInsensitiveOption);
 
     cheerEmoteSet->cheerEmotes.reserve(set.tiers.size());
     for (const auto &tier : set.tiers)
@@ -596,8 +665,7 @@ QString pinnedChatEventPinId(const QJsonObject &data)
     return id;
 }
 
-QString predictionWinnerTitle(
-    const TwitchChannel::PredictionEvent &prediction)
+QString predictionWinnerTitle(const TwitchChannel::PredictionEvent &prediction)
 {
     if (prediction.winningOutcomeId.isEmpty())
     {
@@ -689,17 +757,15 @@ bool isWarningAcknowledgeNotice(const QString &text)
     return text.startsWith(
                "You received a Warning from a moderator in this channel.",
                Qt::CaseInsensitive) ||
-           text.contains("Acknowledge the Warning at",
-                         Qt::CaseInsensitive);
+           text.contains("Acknowledge the Warning at", Qt::CaseInsensitive);
 }
 
 QString chatWarningAuthFallbackText(const QString &channelName)
 {
-    return QString(
-               "You have an active warning in this channel. "
-               "Authenticate in Settings -> Moltorino -> Authentication to "
-               "view and acknowledge it in Moltorino, or open "
-               "https://www.twitch.tv/%1 in your browser.")
+    return QString("You have an active warning in this channel. "
+                   "Authenticate in Settings -> Moltorino -> Authentication to "
+                   "view and acknowledge it in Moltorino, or open "
+                   "https://www.twitch.tv/%1 in your browser.")
         .arg(channelName);
 }
 
@@ -715,7 +781,8 @@ QString chatWarningMissingDetailsText(const QString &channelName)
 
 bool isChannelCurrentlyVisible(const TwitchChannel &channel)
 {
-    const auto visibleChannels = getApp()->getWindows()->getVisibleChannelNames();
+    const auto visibleChannels =
+        getApp()->getWindows()->getVisibleChannelNames();
     for (const auto &visible : visibleChannels)
     {
         if (visible.compare(channel.getName(), Qt::CaseInsensitive) == 0)
@@ -733,10 +800,9 @@ MessagePtr makeChatWarningMessage(const TwitchChannel &channel,
     const auto text =
         QStringLiteral("Moltorino: You received a warning: \"%1\" Acknowledge")
             .arg(reason);
-    const auto timestamp =
-        warning.createdAt.isValid()
-            ? warning.createdAt.toLocalTime().time()
-            : QTime::currentTime();
+    const auto timestamp = warning.createdAt.isValid()
+                               ? warning.createdAt.toLocalTime().time()
+                               : QTime::currentTime();
 
     MessageBuilder builder;
     builder.message().id = chatWarningMessageId(warning);
@@ -760,18 +826,15 @@ MessagePtr makeChatWarningMessage(const TwitchChannel &channel,
                                  MessageColor(QColor("#FFA500")),
                                  FontStyle::ChatMediumBold);
     builder.emplace<TextElement>("You received a warning:",
-                                 MessageElementFlag::Text,
-                                 MessageColor::Text);
+                                 MessageElementFlag::Text, MessageColor::Text);
     builder.emplace<TextElement>(u"\"" % reason % u"\"",
-                                 MessageElementFlag::Text,
-                                 MessageColor::Text,
+                                 MessageElementFlag::Text, MessageColor::Text,
                                  FontStyle::ChatMediumBold);
     builder.emplace<TextElement>("-", MessageElementFlag::Text,
                                  MessageColor::Text);
-    auto *acknowledge =
-        builder.emplace<TextElement>("Acknowledge", MessageElementFlag::Text,
-                                     MessageColor(QColor("#00C853")),
-                                     FontStyle::ChatMediumBold);
+    auto *acknowledge = builder.emplace<TextElement>(
+        "Acknowledge", MessageElementFlag::Text,
+        MessageColor(QColor("#00C853")), FontStyle::ChatMediumBold);
     acknowledge->setLink({Link::AcknowledgeChatWarning, warning.channelId});
     acknowledge->setTooltip("Acknowledge this warning");
 
@@ -948,7 +1011,11 @@ TwitchChannel::TwitchChannel(const QString &name, bool anonymous)
             }
             this->eventSubChannelChatUserMessageHoldHandle.reset();
             this->eventSubChannelChatUserMessageUpdateHandle.reset();
+            this->activityFollowHandle_.reset();
+            this->activityModerator_.clear();
             this->eventSubChannelModerateHandle.reset();
+            this->eventSubUnbanRequestCreateHandle.reset();
+            this->eventSubUnbanRequestResolveHandle.reset();
             this->eventSubAutomodMessageHoldHandle.reset();
             this->eventSubAutomodMessageUpdateHandle.reset();
             this->eventSubSuspiciousUserMessageHandle.reset();
@@ -973,9 +1040,8 @@ TwitchChannel::TwitchChannel(const QString &name, bool anonymous)
             if (account && !account->isAnon() && !this->roomId().isEmpty())
             {
                 this->refreshBadges();
-                auto shared =
-                    std::dynamic_pointer_cast<TwitchChannel>(
-                        this->weak_from_this().lock());
+                auto shared = std::dynamic_pointer_cast<TwitchChannel>(
+                    this->weak_from_this().lock());
                 if (shared)
                 {
                     getApp()->getTwitchLiveController()->add(shared);
@@ -1116,8 +1182,7 @@ TwitchChannel::TwitchChannel(const QString &name, bool anonymous)
         });
 
     this->signalHolder_.managedConnect(
-        getApp()->getTwitchPubSub()->userPoints.updated,
-        [this](const auto &d) {
+        getApp()->getTwitchPubSub()->userPoints.updated, [this](const auto &d) {
             auto account = getApp()->getAccounts()->twitch.getCurrent();
             if (account)
             {
@@ -1287,19 +1352,19 @@ void TwitchChannel::refreshTwitchChannelEmotes(bool manualRefresh)
             }
 
             auto current = getApp()->getAccounts()->twitch.getCurrent();
-            const auto currentUserId =
-                current && !current->isAnon() ? current->getUserId()
-                                              : QString();
+            const auto currentUserId = current && !current->isAnon()
+                                           ? current->getUserId()
+                                           : QString();
             if (currentUserId != requestUserId ||
                 self->roomId() != requestRoomId)
             {
                 return;
             }
 
-            self->setFollowingStatus(chan.has_value(),
-                                     chan ? std::optional<QDateTime>(
-                                                chan->followedAt)
-                                          : std::nullopt);
+            self->setFollowingStatus(
+                chan.has_value(),
+                chan ? std::optional<QDateTime>(chan->followedAt)
+                     : std::nullopt);
             if (!chan)
             {
                 return;
@@ -1339,26 +1404,38 @@ void TwitchChannel::refreshBTTVChannelEmotes(bool manualRefresh)
         return;
     }
 
+    const auto epoch = ++this->bttvEmoteEpoch_;
+    const QString displayName = this->getLocalizedName();
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
     bool cacheHit = readProviderEmotesCache(
         this->roomId(), "betterttv",
-        [weak = this->weakFromThis()](const auto &jsonDoc) {
-            if (auto shared = weak.lock())
-            {
-                auto emoteMap = bttv::detail::parseChannelEmotes(
-                    jsonDoc.object(), shared->getLocalizedName());
-                shared->setBttvEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
-            }
+        [weak = this->weakFromThis(), displayName, epoch,
+         networkApplied](const auto &jsonDoc) {
+            auto emoteMap =
+                bttv::detail::parseChannelEmotes(jsonDoc.object(), displayName);
+            auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
+            runInGuiThread(
+                [weak, epoch, networkApplied, map = std::move(map)]() mutable {
+                    auto shared = weak.lock();
+                    if (!shared || epoch != shared->bttvEmoteEpoch_ ||
+                        networkApplied->load())
+                    {
+                        return;
+                    }
+                    shared->setBttvEmotes(std::move(map));
+                });
         });
 
     BttvEmotes::loadChannel(
-        this->weak_from_this(), this->roomId(), this->getLocalizedName(),
-        [weak = this->weakFromThis()](auto &&emoteMap) {
-            if (auto shared = weak.lock())
+        this->weak_from_this(), this->roomId(), displayName,
+        [weak = this->weakFromThis(), epoch, networkApplied](auto &&emoteMap) {
+            auto shared = weak.lock();
+            if (!shared || epoch != shared->bttvEmoteEpoch_)
             {
-                shared->setBttvEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
+                return;
             }
+            networkApplied->store(true);
+            shared->setBttvEmotes(std::make_shared<const EmoteMap>(emoteMap));
         },
         manualRefresh, cacheHit);
 }
@@ -1371,20 +1448,36 @@ void TwitchChannel::refreshFFZChannelEmotes(bool manualRefresh)
         return;
     }
 
+    const auto epoch = ++this->ffzEmoteEpoch_;
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
     bool cacheHit = readProviderEmotesCache(
-        this->roomId(), "frankerfacez", [this](const auto &jsonDoc) {
+        this->roomId(), "frankerfacez",
+        [weak = this->weakFromThis(), epoch,
+         networkApplied](const auto &jsonDoc) {
             auto emoteMap = ffz::detail::parseChannelEmotes(jsonDoc.object());
-            this->setFfzEmotes(std::make_shared<const EmoteMap>(emoteMap));
+            auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
+            runInGuiThread(
+                [weak, epoch, networkApplied, map = std::move(map)]() mutable {
+                    auto shared = weak.lock();
+                    if (!shared || epoch != shared->ffzEmoteEpoch_ ||
+                        networkApplied->load())
+                    {
+                        return;
+                    }
+                    shared->setFfzEmotes(std::move(map));
+                });
         });
 
     FfzEmotes::loadChannel(
         this->weak_from_this(), this->roomId(),
-        [weak = this->weakFromThis()](auto &&emoteMap) {
-            if (auto shared = weak.lock())
+        [weak = this->weakFromThis(), epoch, networkApplied](auto &&emoteMap) {
+            auto shared = weak.lock();
+            if (!shared || epoch != shared->ffzEmoteEpoch_)
             {
-                shared->setFfzEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
+                return;
             }
+            networkApplied->store(true);
+            shared->setFfzEmotes(std::make_shared<const EmoteMap>(emoteMap));
         },
         [weak = this->weakFromThis()](auto &&modBadge) {
             if (auto shared = weak.lock())
@@ -1419,29 +1512,45 @@ void TwitchChannel::refreshSevenTVChannelEmotes(bool manualRefresh)
         return;
     }
 
+    const auto epoch = ++this->seventvEmoteEpoch_;
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
     bool cacheHit = readProviderEmotesCache(
-        this->roomId(), "seventv", [this](auto jsonDoc) {
+        this->roomId(), "seventv",
+        [weak = this->weakFromThis(), epoch, networkApplied](auto jsonDoc) {
             const auto json = jsonDoc.object();
             const auto emoteSet = json["emote_set"].toObject();
             const auto parsedEmotes = emoteSet["emotes"].toArray();
             auto emoteMap = seventv::detail::parseEmotes(
                 parsedEmotes, SeventvEmoteSetKind::Channel);
-            this->setSeventvEmotes(std::make_shared<const EmoteMap>(emoteMap));
+            auto map = std::make_shared<const EmoteMap>(std::move(emoteMap));
+            runInGuiThread(
+                [weak, epoch, networkApplied, map = std::move(map)]() mutable {
+                    auto shared = weak.lock();
+                    if (!shared || epoch != shared->seventvEmoteEpoch_ ||
+                        networkApplied->load())
+                    {
+                        return;
+                    }
+                    shared->setSeventvEmotes(std::move(map));
+                });
         });
 
     SeventvEmotes::loadChannelEmotes(
         this->weak_from_this(), this->roomId(),
-        [weak = this->weakFromThis()](auto &&emoteMap,
-                                      const auto &channelInfo) {
-            if (auto shared = weak.lock())
+        [weak = this->weakFromThis(), epoch, networkApplied](
+            auto &&emoteMap, const auto &channelInfo) {
+            auto shared = weak.lock();
+            if (!shared || epoch != shared->seventvEmoteEpoch_)
             {
-                shared->setSeventvEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
-                shared->updateSeventvData(channelInfo.userID,
-                                          channelInfo.emoteSetID);
-                shared->seventvUserTwitchConnectionIndex_ =
-                    channelInfo.twitchConnectionIndex;
+                return;
             }
+            networkApplied->store(true);
+            shared->setSeventvEmotes(
+                std::make_shared<const EmoteMap>(emoteMap));
+            shared->updateSeventvData(channelInfo.userID,
+                                      channelInfo.emoteSetID);
+            shared->seventvUserTwitchConnectionIndex_ =
+                channelInfo.twitchConnectionIndex;
         },
         manualRefresh, cacheHit);
 }
@@ -1482,6 +1591,8 @@ void TwitchChannel::addChannelPointReward(const ChannelPointReward &reward)
     {
         return;
     }
+
+    activityfeed::addRedemption(reward, *this);
 
     if (!reward.isUserInputRequired)
     {
@@ -1648,6 +1759,12 @@ void TwitchChannel::onLiveStatusChanged(bool isLive, bool isInitialUpdate)
     {
         qCDebug(chatterinoTwitch).nospace().noquote()
             << "[TwitchChannel " << this->getName() << "] Online";
+
+        // If IRC JOINs are still queued, pull this live channel forward.
+        if (auto *twitch = getApp()->getTwitch())
+        {
+            twitch->prioritizeJoin(this->getName());
+        }
 
         QString streamId;
         QString title;
@@ -1933,10 +2050,10 @@ bool TwitchChannel::sendSpamMessageViaHelix(
 
             if (!res.isSent)
             {
-                const auto error = res.dropReason
-                                       ? res.dropReason->message
-                                       : QStringLiteral(
-                                             "Your message was not sent.");
+                const auto error =
+                    res.dropReason
+                        ? res.dropReason->message
+                        : QStringLiteral("Your message was not sent.");
                 if (isWarningAcknowledgeNotice(error))
                 {
                     channel->handleChatWarningNotice();
@@ -2013,8 +2130,8 @@ void TwitchChannel::sendBotMessage(const QString &message)
         {"message", message},
     }};
 
-    NetworkRequest(
-        "https://api.twitch.tv/helix/chat/messages", NetworkRequestType::Post)
+    NetworkRequest("https://api.twitch.tv/helix/chat/messages",
+                   NetworkRequestType::Post)
         .timeout(10000)
         .maximumResponseSize(64 * 1024)
         .followRedirects(false)
@@ -2154,9 +2271,8 @@ void TwitchChannel::sendMessage(const QString &message)
                 {"message", parsedMessage},
             }};
 
-            NetworkRequest(
-                "https://api.twitch.tv/helix/chat/messages",
-                NetworkRequestType::Post)
+            NetworkRequest("https://api.twitch.tv/helix/chat/messages",
+                           NetworkRequestType::Post)
                 .timeout(10000)
                 .maximumResponseSize(64 * 1024)
                 .followRedirects(false)
@@ -2164,9 +2280,8 @@ void TwitchChannel::sendMessage(const QString &message)
                 .header("Client-Id", botConfig.clientId)
                 .header("Content-Type", "application/json")
                 .payload(QJsonDocument(json).toJson())
-                .onSuccess([weak = weakOf<Channel>(this),
-                            parsedMessage, botSenderID](
-                               const NetworkResult &result) {
+                .onSuccess([weak = weakOf<Channel>(this), parsedMessage,
+                            botSenderID](const NetworkResult &result) {
                     auto channel =
                         std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
                     if (!channel)
@@ -2219,8 +2334,8 @@ void TwitchChannel::sendMessage(const QString &message)
                     channel->updateSevenTVActivity();
                     channel->lastSentMessage_ = parsedMessage;
                 })
-                .onError([weak = weakOf<Channel>(this),
-                          parsedMessage, botSenderID](auto result) {
+                .onError([weak = weakOf<Channel>(this), parsedMessage,
+                          botSenderID](auto result) {
                     auto channel =
                         std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
                     if (!channel)
@@ -2246,8 +2361,8 @@ void TwitchChannel::sendMessage(const QString &message)
                         }
                         else
                         {
-                            channel->addSystemMessage(
-                                "Bot message failed: " + msg);
+                            channel->addSystemMessage("Bot message failed: " +
+                                                      msg);
                         }
                         return;
                     }
@@ -2276,6 +2391,127 @@ void TwitchChannel::sendMessage(const QString &message)
     }
 
     sendNormally();
+}
+
+void TwitchChannel::sendAsAccount(const QString &message,
+                                  const QString &replyId,
+                                  const std::shared_ptr<TwitchAccount> &account)
+{
+    auto current = getApp()->getAccounts()->twitch.getCurrent();
+    if (!account || account->isAnon() || account.get() == current.get())
+    {
+        if (replyId.isEmpty())
+        {
+            this->sendMessage(message);
+        }
+        else
+        {
+            this->sendReply(message, replyId);
+        }
+        return;
+    }
+
+    if (message.trimmed().isEmpty())
+    {
+        return;
+    }
+
+    const auto parsedMessage = this->prepareMessage(message);
+    if (parsedMessage.isEmpty())
+    {
+        return;
+    }
+    if (isUnknownCommand(parsedMessage))
+    {
+        this->addSystemMessage(QStringLiteral("%1 is not a known command.")
+                                   .arg(parsedMessage.split(' ').first()));
+        return;
+    }
+    if (this->roomId().isEmpty())
+    {
+        this->addSystemMessage(
+            QStringLiteral("Sending messages in this channel isn't possible."));
+        return;
+    }
+
+    auto token = account->getOAuthToken();
+    if (token.startsWith(QStringLiteral("oauth:")))
+    {
+        token.remove(0, 6);
+    }
+    const auto clientId = account->getOAuthClient();
+    if (token.isEmpty() || clientId.isEmpty() || account->getUserId().isEmpty())
+    {
+        this->addSystemMessage(QStringLiteral(
+            "That account cannot send until you log in with it again."));
+        return;
+    }
+
+    QJsonObject json{
+        {QStringLiteral("broadcaster_id"), this->roomId()},
+        {QStringLiteral("sender_id"), account->getUserId()},
+        {QStringLiteral("message"), parsedMessage},
+    };
+    if (!replyId.isEmpty())
+    {
+        json.insert(QStringLiteral("reply_parent_message_id"), replyId);
+    }
+
+    const auto senderName = account->getUserName();
+    NetworkRequest(QStringLiteral("https://api.twitch.tv/helix/chat/messages"),
+                   NetworkRequestType::Post)
+        .timeout(10000)
+        .maximumResponseSize(64 * 1024)
+        .followRedirects(false)
+        .header("Authorization", "Bearer " + token)
+        .header("Client-Id", clientId)
+        .header("Content-Type", "application/json")
+        .payload(QJsonDocument(json).toJson())
+        .onSuccess([weak = weakOf<Channel>(this), parsedMessage,
+                    senderName](const NetworkResult &result) {
+            auto channel =
+                std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
+            if (!channel)
+            {
+                return;
+            }
+            const auto data = result.parseJson().value("data").toArray();
+            if (!data.isEmpty())
+            {
+                const auto first = data.first().toObject();
+                if (!first.value("is_sent").toBool())
+                {
+                    const auto reason =
+                        first.value("drop_reason").toObject().value("message");
+                    channel->addSystemMessage(
+                        reason.toString().isEmpty()
+                            ? QStringLiteral("%1's message was not sent.")
+                                  .arg(senderName)
+                            : reason.toString());
+                    return;
+                }
+            }
+            channel->updateBttvActivity();
+            channel->updateSevenTVActivity();
+            channel->lastSentMessage_ = parsedMessage;
+        })
+        .onError([weak = weakOf<Channel>(this),
+                  senderName](const NetworkResult &result) {
+            auto channel =
+                std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
+            if (!channel)
+            {
+                return;
+            }
+            auto text = result.parseJson().value("message").toString();
+            if (text.isEmpty())
+            {
+                text = result.formatError();
+            }
+            channel->addSystemMessage(QStringLiteral("Could not send as %1: %2")
+                                          .arg(senderName, text));
+        })
+        .execute();
 }
 
 void TwitchChannel::sendReply(const QString &message, const QString &replyId)
@@ -2347,9 +2583,8 @@ void TwitchChannel::sendReply(const QString &message, const QString &replyId)
                 {"reply_parent_message_id", replyId},
             }};
 
-            NetworkRequest(
-                "https://api.twitch.tv/helix/chat/messages",
-                NetworkRequestType::Post)
+            NetworkRequest("https://api.twitch.tv/helix/chat/messages",
+                           NetworkRequestType::Post)
                 .timeout(10000)
                 .maximumResponseSize(64 * 1024)
                 .followRedirects(false)
@@ -2358,8 +2593,7 @@ void TwitchChannel::sendReply(const QString &message, const QString &replyId)
                 .header("Content-Type", "application/json")
                 .payload(QJsonDocument(json).toJson())
                 .onSuccess([weak = weakOf<Channel>(this), parsedMessage,
-                            replyId, botSenderID](
-                               const NetworkResult &result) {
+                            replyId, botSenderID](const NetworkResult &result) {
                     auto channel =
                         std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
                     if (!channel)
@@ -2394,9 +2628,8 @@ void TwitchChannel::sendReply(const QString &message, const QString &replyId)
                             }
 
                             bool messageSent = false;
-                            channel->sendReplySignal.invoke(parsedMessage,
-                                                            replyId,
-                                                            messageSent);
+                            channel->sendReplySignal.invoke(
+                                parsedMessage, replyId, messageSent);
                             if (messageSent)
                             {
                                 channel->lastSentMessage_ = parsedMessage;
@@ -2405,12 +2638,11 @@ void TwitchChannel::sendReply(const QString &message, const QString &replyId)
                         }
                     }
 
-                    qCDebug(chatterinoTwitch)
-                        << "Bot reply sent via bot badge";
+                    qCDebug(chatterinoTwitch) << "Bot reply sent via bot badge";
                     channel->lastSentMessage_ = parsedMessage;
                 })
-                .onError([weak = weakOf<Channel>(this), parsedMessage,
-                          replyId, botSenderID](auto result) {
+                .onError([weak = weakOf<Channel>(this), parsedMessage, replyId,
+                          botSenderID](auto result) {
                     auto channel =
                         std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
                     if (!channel)
@@ -2436,8 +2668,8 @@ void TwitchChannel::sendReply(const QString &message, const QString &replyId)
                         }
                         else
                         {
-                            channel->addSystemMessage(
-                                "Bot reply failed: " + msg);
+                            channel->addSystemMessage("Bot reply failed: " +
+                                                      msg);
                         }
                         return;
                     }
@@ -2594,9 +2826,9 @@ void TwitchChannel::refreshFollowingStatus(bool force)
             shared->followingStatusFetchInFlight_.store(false);
 
             auto current = getApp()->getAccounts()->twitch.getCurrent();
-            const auto currentUserId =
-                current && !current->isAnon() ? current->getUserId()
-                                              : QString();
+            const auto currentUserId = current && !current->isAnon()
+                                           ? current->getUserId()
+                                           : QString();
             if (currentUserId != requestUserId ||
                 shared->roomId() != requestRoomId)
             {
@@ -2605,10 +2837,10 @@ void TwitchChannel::refreshFollowingStatus(bool force)
             }
 
             shared->followingStatusUserId_ = requestUserId;
-            shared->setFollowingStatus(chan.has_value(),
-                                       chan ? std::optional<QDateTime>(
-                                                  chan->followedAt)
-                                            : std::nullopt);
+            shared->setFollowingStatus(
+                chan.has_value(),
+                chan ? std::optional<QDateTime>(chan->followedAt)
+                     : std::nullopt);
         },
         [weak, authGeneration](const auto &error) {
             auto shared = std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
@@ -2619,8 +2851,8 @@ void TwitchChannel::refreshFollowingStatus(bool force)
 
             shared->followingStatusFetchInFlight_.store(false);
             qCDebug(chatterinoTwitch)
-                << "Failed to refresh following status for"
-                << shared->getName() << ':' << error;
+                << "Failed to refresh following status for" << shared->getName()
+                << ':' << error;
         });
 }
 
@@ -2738,7 +2970,8 @@ void TwitchChannel::refreshLeadModStatus(bool force)
 
                 const auto currentAuth =
                     MoltorinoAuth::resolveCurrentUserToken();
-                if (!currentAuth.hasToken() || currentAuth.token != requestToken)
+                if (!currentAuth.hasToken() ||
+                    currentAuth.token != requestToken)
                 {
                     channel->setLeadMod(false, false);
                     channel->leadModLookupAttempted_ = false;
@@ -2848,9 +3081,16 @@ void TwitchChannel::setRoomId(const QString &id)
         // This is intended for tests and benchmarks. See comment in constructor.
         if (!getApp()->isTest())
         {
+            if (this->shouldDeferHiddenStartupLoads())
+            {
+                this->deferStartupLoads();
+            }
             this->handleRoomIdChanged();
             this->probeSharedChatSession();
-            this->loadRecentMessages();
+            if (!this->startupLoadsDeferred_)
+            {
+                this->loadRecentMessages();
+            }
         }
         this->disconnected_ = false;
         this->lastConnectedAt_ = std::chrono::system_clock::now();
@@ -3795,10 +4035,68 @@ void TwitchChannel::markDisconnected()
     this->disconnected_ = true;
 }
 
+bool TwitchChannel::shouldDeferHiddenStartupLoads() const
+{
+    // Live chats should load immediately even on background tabs.
+    if (this->isLive())
+    {
+        return false;
+    }
+    const auto &name = this->getName();
+    if (name.isEmpty())
+    {
+        return false;
+    }
+    auto *windows = getApp()->getWindows();
+    if (windows == nullptr)
+    {
+        return false;
+    }
+    return windows->isChannelOpenButHidden(name);
+}
+
+void TwitchChannel::deferStartupLoads()
+{
+    this->startupLoadsDeferred_ = true;
+    noteStartupEvent(QStringLiteral("defer channel=%1").arg(this->getName()));
+    const auto generation = ++this->startupLoadGeneration_;
+    enqueueHiddenStartupLoad(this->weakFromThis());
+
+    auto weak = this->weakFromThis();
+    QTimer::singleShot(HIDDEN_TAB_STARTUP_LOAD_FALLBACK_MS,
+                       [weak, generation]() {
+                           auto tc = weak.lock();
+                           if (!tc || tc->startupLoadGeneration_ != generation)
+                           {
+                               return;
+                           }
+                           tc->flushDeferredStartupLoads();
+                       });
+}
+
+void TwitchChannel::flushDeferredStartupLoads()
+{
+    if (!this->startupLoadsDeferred_)
+    {
+        return;
+    }
+    this->startupLoadsDeferred_ = false;
+    ++this->startupLoadGeneration_;
+    noteStartupEvent(QStringLiteral("flush channel=%1").arg(this->getName()));
+    this->refreshFFZChannelEmotes(false);
+    this->refreshBTTVChannelEmotes(false);
+    this->refreshSevenTVChannelEmotes(false);
+    this->loadRecentMessages();
+}
+
 void TwitchChannel::loadRecentMessages()
 {
     if (!getSettings()->loadTwitchMessageHistoryOnConnect)
     {
+        if (isChannelCurrentlyVisible(*this))
+        {
+            releaseHiddenStartupLoads();
+        }
         return;
     }
 
@@ -3836,6 +4134,10 @@ void TwitchChannel::loadRecentMessages()
 
             getApp()->getTwitch()->getMentionsChannel()->fillInMissingMessages(
                 msgs);
+            if (isChannelCurrentlyVisible(*tc))
+            {
+                releaseHiddenStartupLoads();
+            }
         },
         [weak]() {
             auto shared = weak.lock();
@@ -3845,6 +4147,10 @@ void TwitchChannel::loadRecentMessages()
             }
 
             shared->loadingRecentMessages_.clear();
+            if (isChannelCurrentlyVisible(*shared))
+            {
+                releaseHiddenStartupLoads();
+            }
         },
         getSettings()->twitchMessageHistoryLimit.getValue(), std::nullopt,
         std::nullopt, false);
@@ -3903,6 +4209,71 @@ void TwitchChannel::loadRecentMessagesReconnect()
         limit, this->lastConnectedAt_, now, true);
 }
 
+void TwitchChannel::watchActivityFollows(bool watch)
+{
+    this->activityFollowWatchers_ += watch ? 1 : -1;
+    assert(this->activityFollowWatchers_ >= 0);
+    if (this->activityFollowWatchers_ == 0)
+    {
+        this->activityFollowHandle_.reset();
+        this->activityModerator_.clear();
+    }
+    else if (watch && this->activityFollowWatchers_ == 1)
+    {
+        this->refreshActivityFollows();
+    }
+}
+
+bool TwitchChannel::acceptActivityFollow(const QString &moderator,
+                                         const QString &messageID)
+{
+    if (!this->activityFollowHandle_ || this->activityModerator_ != moderator ||
+        this->recentFollows_.contains(messageID))
+    {
+        return false;
+    }
+    this->recentFollows_.insert(messageID, new bool(true));
+    return true;
+}
+
+void TwitchChannel::refreshActivityFollows()
+{
+    if (!this->activityFollowWatchers_)
+    {
+        return;
+    }
+    MoltorinoAuthToken auth;
+    auto room = this->roomId();
+    if (!room.isEmpty() && !this->isReadingAnonymously() &&
+        !getApp()->getAccounts()->twitch.getCurrent()->isAnon())
+    {
+        auth = MoltorinoAuth::resolveModerationToken(room, this->getName());
+        if (!auth.hasToken() && this->hasModRights())
+        {
+            auth = MoltorinoAuth::resolveSelectedUserToken();
+        }
+    }
+    if (!auth.hasToken() || auth.legacy || auth.userId.isEmpty() ||
+        auth.clientId.isEmpty())
+    {
+        this->activityFollowHandle_.reset();
+        this->activityModerator_.clear();
+        return;
+    }
+    auto helix = std::make_shared<Helix>();
+    helix->update(auth.clientId, auth.token);
+    this->activityModerator_ = auth.userId;
+    this->activityFollowHandle_ = getApp()->getEventSub()->subscribe({
+        .subscriptionType = "channel.follow",
+        .subscriptionVersion = "2",
+        .ownerTwitchUserID = auth.userId,
+        .conditions = {{"broadcaster_user_id", room},
+                       {"moderator_user_id", auth.userId}},
+        .clientID = auth.clientId,
+        .helix = std::move(helix),
+    });
+}
+
 void TwitchChannel::refreshPubSub()
 {
     if (getApp()->isTest())
@@ -3910,8 +4281,12 @@ void TwitchChannel::refreshPubSub()
         return;
     }
 
+    this->refreshActivityFollows();
+
     auto resetEventSubHandles = [this] {
         this->eventSubChannelModerateHandle.reset();
+        this->eventSubUnbanRequestCreateHandle.reset();
+        this->eventSubUnbanRequestResolveHandle.reset();
         this->eventSubAutomodMessageHoldHandle.reset();
         this->eventSubAutomodMessageUpdateHandle.reset();
         this->eventSubSuspiciousUserMessageHandle.reset();
@@ -3954,7 +4329,6 @@ void TwitchChannel::refreshPubSub()
         getApp()->getTwitchPubSub()->listenToRaids(roomId);
     }
 
-
     const auto currentUserId = currentAccount->getUserId();
     if (!currentAccount->isAnon() && !currentUserId.isEmpty())
     {
@@ -3965,8 +4339,8 @@ void TwitchChannel::refreshPubSub()
                 auth.userId.isEmpty() ? currentUserId : auth.userId;
             getApp()->getTwitchPubSub()->forgetOtherUserAuthenticatedTopics(
                 authUserId);
-            getApp()->getTwitchPubSub()->listenToChatWarnings(
-                authUserId, auth.token);
+            getApp()->getTwitchPubSub()->listenToChatWarnings(authUserId,
+                                                              auth.token);
 
             if (getSettings()->enablePredictions)
             {
@@ -4003,6 +4377,40 @@ void TwitchChannel::refreshPubSub()
             getApp()->getEventSub()->subscribe(eventsub::SubscriptionRequest{
                 .subscriptionType = "channel.moderate",
                 .subscriptionVersion = "2",
+                .ownerTwitchUserID = currentTwitchUserID,
+                .conditions =
+                    {
+                        {
+                            "broadcaster_user_id",
+                            roomId,
+                        },
+                        {
+                            "moderator_user_id",
+                            currentTwitchUserID,
+                        },
+                    },
+            });
+        this->eventSubUnbanRequestCreateHandle =
+            getApp()->getEventSub()->subscribe(eventsub::SubscriptionRequest{
+                .subscriptionType = "channel.unban_request.create",
+                .subscriptionVersion = "1",
+                .ownerTwitchUserID = currentTwitchUserID,
+                .conditions =
+                    {
+                        {
+                            "broadcaster_user_id",
+                            roomId,
+                        },
+                        {
+                            "moderator_user_id",
+                            currentTwitchUserID,
+                        },
+                    },
+            });
+        this->eventSubUnbanRequestResolveHandle =
+            getApp()->getEventSub()->subscribe(eventsub::SubscriptionRequest{
+                .subscriptionType = "channel.unban_request.resolve",
+                .subscriptionVersion = "1",
                 .ownerTwitchUserID = currentTwitchUserID,
                 .conditions =
                     {
@@ -4091,6 +4499,8 @@ void TwitchChannel::refreshPubSub()
     else
     {
         this->eventSubChannelModerateHandle.reset();
+        this->eventSubUnbanRequestCreateHandle.reset();
+        this->eventSubUnbanRequestResolveHandle.reset();
         this->eventSubAutomodMessageHoldHandle.reset();
         this->eventSubAutomodMessageUpdateHandle.reset();
         this->eventSubSuspiciousUserMessageHandle.reset();
@@ -4763,7 +5173,6 @@ bool TwitchChannel::isLoadingRecentMessages() const
     return this->loadingRecentMessages_.test();
 }
 
-
 void TwitchChannel::handlePinnedChatUpdate(const QJsonObject &data)
 {
     QString type = data.value("type").toString();
@@ -4811,8 +5220,7 @@ void TwitchChannel::handlePinnedChatUpdate(const QJsonObject &data)
                     innerData["unpinned_by"].isObject())
                 {
                     auto unpinner = innerData["unpinned_by"].toObject();
-                    unpinnerName =
-                        unpinner.value("display_name").toString();
+                    unpinnerName = unpinner.value("display_name").toString();
                     if (unpinnerName.isEmpty())
                     {
                         unpinnerName = unpinner.value("login").toString();
@@ -4852,7 +5260,8 @@ SharedAccessGuard<const std::optional<TwitchChannel::RaidEvent>>
     return this->activeRaid_.accessConst();
 }
 
-void TwitchChannel::setActivePrediction(std::optional<PredictionEvent> prediction)
+void TwitchChannel::setActivePrediction(
+    std::optional<PredictionEvent> prediction)
 {
     assertInGuiThread();
     ++this->predictionStateRevision_;
@@ -4941,8 +5350,7 @@ void TwitchChannel::handlePredictionUpdate(const QJsonObject &payload)
     prediction.status = event.value("status").toString();
     prediction.predictionWindowSeconds =
         event.value("prediction_window_seconds").toInt();
-    prediction.winningOutcomeId =
-        event.value("winning_outcome_id").toString();
+    prediction.winningOutcomeId = event.value("winning_outcome_id").toString();
     if (prediction.winningOutcomeId.isEmpty())
     {
         prediction.winningOutcomeId =
@@ -4952,19 +5360,16 @@ void TwitchChannel::handlePredictionUpdate(const QJsonObject &payload)
     auto createdAtStr = event.value("created_at").toString();
     if (!createdAtStr.isEmpty())
     {
-        prediction.createdAt =
-            QDateTime::fromString(createdAtStr, Qt::ISODate);
+        prediction.createdAt = QDateTime::fromString(createdAtStr, Qt::ISODate);
     }
 
     auto lockedAtStr = event.value("locked_at").toString();
     if (!lockedAtStr.isEmpty())
     {
-        prediction.lockedAt =
-            QDateTime::fromString(lockedAtStr, Qt::ISODate);
+        prediction.lockedAt = QDateTime::fromString(lockedAtStr, Qt::ISODate);
     }
 
-    const auto createdBy =
-        objectFromAnyKey(event, "created_by", "createdBy");
+    const auto createdBy = objectFromAnyKey(event, "created_by", "createdBy");
     prediction.createdByName = userDisplayNameFromObject(createdBy);
 
     const auto lockedBy = objectFromAnyKey(event, "locked_by", "lockedBy");
@@ -5015,7 +5420,8 @@ void TwitchChannel::handlePredictionUpdate(const QJsonObject &payload)
         {
             auto top = topPredictors[0].toObject();
             outcome.topPoints = top.value("points").toVariant().toLongLong();
-            outcome.topPredictorName = top.value("user_display_name").toString();
+            outcome.topPredictorName =
+                top.value("user_display_name").toString();
             if (outcome.topPredictorName.isEmpty())
             {
                 outcome.topPredictorName = top.value("user_name").toString();
@@ -5058,10 +5464,9 @@ void TwitchChannel::handlePredictionUpdate(const QJsonObject &payload)
             const auto winnerTitle = predictionWinnerTitle(prediction);
             if (winnerTitle.isEmpty())
             {
-                this->addSystemMessage(
-                    QString("%1 paid out the prediction")
-                        .arg(predictionActorOrFallback(
-                            prediction.endedByName)));
+                this->addSystemMessage(QString("%1 paid out the prediction")
+                                           .arg(predictionActorOrFallback(
+                                               prediction.endedByName)));
             }
             else
             {
@@ -5130,8 +5535,8 @@ void TwitchChannel::handlePollUpdate(const QJsonObject &payload)
         }
 
         qCWarning(chatterinoTwitch)
-            << "[Polls] Ignoring malformed PubSub payload for" << this->getName()
-            << "type:" << type;
+            << "[Polls] Ignoring malformed PubSub payload for"
+            << this->getName() << "type:" << type;
         return;
     }
 
@@ -5148,8 +5553,8 @@ void TwitchChannel::handlePollUpdate(const QJsonObject &payload)
         event.status = (type == "POLL_END") ? "COMPLETED" : "ACTIVE";
     }
     event.remainingDurationMilliseconds =
-        poll.value("remaining_duration_milliseconds").toInt(
-            poll.value("remainingDurationMilliseconds").toInt());
+        poll.value("remaining_duration_milliseconds")
+            .toInt(poll.value("remainingDurationMilliseconds").toInt());
     event.createdAt = parseIsoDateTime(poll.value("created_at"));
     if (!event.createdAt.isValid())
     {
@@ -5165,8 +5570,8 @@ void TwitchChannel::handlePollUpdate(const QJsonObject &payload)
         event.endsAt = endsAt;
         if (event.createdAt.isValid())
         {
-            event.durationSeconds = std::max(
-                0, int(event.createdAt.secsTo(*event.endsAt)));
+            event.durationSeconds =
+                std::max(0, int(event.createdAt.secsTo(*event.endsAt)));
         }
     }
 
@@ -5175,8 +5580,9 @@ void TwitchChannel::handlePollUpdate(const QJsonObject &payload)
         settings.value("channel_points_votes").toObject().isEmpty()
             ? settings.value("communityPointsVotes").toObject()
             : settings.value("channel_points_votes").toObject();
-    event.channelPointsVotingEnabled = pointsVotes.value("isEnabled").toBool(
-        pointsVotes.value("is_enabled").toBool());
+    event.channelPointsVotingEnabled =
+        pointsVotes.value("isEnabled")
+            .toBool(pointsVotes.value("is_enabled").toBool());
     event.pointsPerVote = pointsVotes.value("cost").toInt(
         pointsVotes.value("community_points_cost").toInt());
 
@@ -5188,8 +5594,9 @@ void TwitchChannel::handlePollUpdate(const QJsonObject &payload)
     const auto topContributor =
         poll.value("top_channel_points_contributor").toObject();
     const auto topContributorName = userDisplayNameFromObject(topContributor);
-    const auto topContribution = topContributor.value("contribution").toInt(
-        topContributor.value("amount").toInt());
+    const auto topContribution =
+        topContributor.value("contribution")
+            .toInt(topContributor.value("amount").toInt());
 
     const auto choices = poll.value("choices").toArray();
     event.choices.reserve(size_t(choices.size()));
@@ -5207,10 +5614,11 @@ void TwitchChannel::handlePollUpdate(const QJsonObject &payload)
         const auto votesObj = choiceObj.value("votes").toObject();
         choice.totalVotes = votesObj.value("total").toInt();
         choice.freeVotes = votesObj.value("base").toInt();
-        choice.channelPointsVotes = votesObj.value("channel_points").toInt(
-            votesObj.value("communityPoints").toInt());
-        choice.totalVoters = choiceObj.value("total_voters").toInt(
-            choiceObj.value("totalVoters").toInt());
+        choice.channelPointsVotes =
+            votesObj.value("channel_points")
+                .toInt(votesObj.value("communityPoints").toInt());
+        choice.totalVoters = choiceObj.value("total_voters")
+                                 .toInt(choiceObj.value("totalVoters").toInt());
         if (!topContributorName.isEmpty() && choice.channelPointsVotes > 0)
         {
             choice.topChannelPointsContribution = topContribution;
@@ -5267,8 +5675,8 @@ void TwitchChannel::handleRaidUpdate(const QJsonObject &payload)
         return;
     }
 
-    const auto sourceId = raid.value("source_id").toString(
-        raid.value("sourceID").toString());
+    const auto sourceId =
+        raid.value("source_id").toString(raid.value("sourceID").toString());
     if (!sourceId.isEmpty() && sourceId != this->roomId())
     {
         return;
@@ -5277,31 +5685,34 @@ void TwitchChannel::handleRaidUpdate(const QJsonObject &payload)
     RaidEvent event;
     event.id = raid.value("id").toString();
     event.sourceId = sourceId.isEmpty() ? this->roomId() : sourceId;
-    event.targetId = raid.value("target_id").toString(
-        raid.value("targetID").toString());
-    event.targetLogin = raid.value("target_login").toString(
-        raid.value("targetLogin").toString());
-    event.targetDisplayName = raid.value("target_display_name").toString(
-        raid.value("targetDisplayName").toString(event.targetLogin));
-    event.targetProfileImage = raid.value("target_profile_image").toString(
-        raid.value("targetProfileImage").toString());
+    event.targetId =
+        raid.value("target_id").toString(raid.value("targetID").toString());
+    event.targetLogin = raid.value("target_login")
+                            .toString(raid.value("targetLogin").toString());
+    event.targetDisplayName =
+        raid.value("target_display_name")
+            .toString(
+                raid.value("targetDisplayName").toString(event.targetLogin));
+    event.targetProfileImage =
+        raid.value("target_profile_image")
+            .toString(raid.value("targetProfileImage").toString());
     event.viewerCount = int(std::max<qint64>(
         0, parseJsonInteger(raid.value("viewer_count").isUndefined()
                                 ? raid.value("viewerCount")
                                 : raid.value("viewer_count"))));
-    event.forceRaidNowSeconds = int(parseJsonInteger(
-        raid.value("force_raid_now_seconds").isUndefined()
-            ? raid.value("forceRaidNowSeconds")
-            : raid.value("force_raid_now_seconds")));
+    event.forceRaidNowSeconds =
+        int(parseJsonInteger(raid.value("force_raid_now_seconds").isUndefined()
+                                 ? raid.value("forceRaidNowSeconds")
+                                 : raid.value("force_raid_now_seconds")));
     if (event.forceRaidNowSeconds <= 0)
     {
         event.forceRaidNowSeconds = 90;
     }
 
-    const auto createdAt = parseJsonInteger(
-        raid.value("raid_created_at").isUndefined()
-            ? raid.value("raidCreatedAt")
-            : raid.value("raid_created_at"));
+    const auto createdAt =
+        parseJsonInteger(raid.value("raid_created_at").isUndefined()
+                             ? raid.value("raidCreatedAt")
+                             : raid.value("raid_created_at"));
     if (createdAt > 0)
     {
         event.raidCreatedAt = QDateTime::fromSecsSinceEpoch(createdAt, Qt::UTC);
@@ -5360,8 +5771,8 @@ void TwitchChannel::handleUserPointsUpdate(const QJsonObject &payload)
     if (!dataValue.isObject())
     {
         qCWarning(chatterinoTwitch)
-            << "[Points] Ignoring malformed PubSub payload for" << this->getName()
-            << "type:" << type << "missing data object";
+            << "[Points] Ignoring malformed PubSub payload for"
+            << this->getName() << "type:" << type << "missing data object";
         return;
     }
 
@@ -5370,8 +5781,8 @@ void TwitchChannel::handleUserPointsUpdate(const QJsonObject &payload)
     if (!balanceValue.isObject())
     {
         qCWarning(chatterinoTwitch)
-            << "[Points] Ignoring malformed PubSub payload for" << this->getName()
-            << "type:" << type << "missing balance object";
+            << "[Points] Ignoring malformed PubSub payload for"
+            << this->getName() << "type:" << type << "missing balance object";
         return;
     }
 
@@ -5397,8 +5808,8 @@ void TwitchChannel::handleUserPointsUpdate(const QJsonObject &payload)
     if (!balanceField.isDouble())
     {
         qCWarning(chatterinoTwitch)
-            << "[Points] Ignoring malformed PubSub payload for" << this->getName()
-            << "type:" << type << "missing numeric balance";
+            << "[Points] Ignoring malformed PubSub payload for"
+            << this->getName() << "type:" << type << "missing numeric balance";
         return;
     }
 
@@ -5409,9 +5820,8 @@ void TwitchChannel::handleUserPointsUpdate(const QJsonObject &payload)
         return;
     }
 
-    qCDebug(chatterinoTwitch)
-        << "[Points] PubSub update for" << this->getName()
-        << "type:" << type << "balance:" << newBalance;
+    qCDebug(chatterinoTwitch) << "[Points] PubSub update for" << this->getName()
+                              << "type:" << type << "balance:" << newBalance;
 
     this->setChannelPointBalance(newBalance);
 }
@@ -5457,7 +5867,8 @@ void TwitchChannel::refreshActivePrediction()
                             prediction = std::move(prediction)]() mutable {
                 auto shared =
                     std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
-                if (!shared || shared->personalAuthGeneration_ != authGeneration)
+                if (!shared ||
+                    shared->personalAuthGeneration_ != authGeneration)
                 {
                     return;
                 }
@@ -5529,7 +5940,6 @@ void TwitchChannel::refreshActivePrediction()
                 << "[Predictions] Failed to fetch active prediction for"
                 << shared->getName() << ":" << error;
         });
-
 }
 
 void TwitchChannel::refreshPrediction(bool force)
@@ -5552,8 +5962,7 @@ void TwitchChannel::refreshPrediction(bool force)
     const auto now = QDateTime::currentDateTimeUtc();
 
     if (!force && this->lastPredictionUpdateAt_.isValid() &&
-        this->lastPredictionUpdateAt_.msecsTo(now) <
-            PREDICTION_STALE_AFTER_MS)
+        this->lastPredictionUpdateAt_.msecsTo(now) < PREDICTION_STALE_AFTER_MS)
     {
         return;
     }
@@ -5606,7 +6015,8 @@ void TwitchChannel::refreshActivePoll()
                             poll = std::move(poll)]() mutable {
                 auto shared =
                     std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
-                if (!shared || shared->personalAuthGeneration_ != authGeneration)
+                if (!shared ||
+                    shared->personalAuthGeneration_ != authGeneration)
                 {
                     return;
                 }
@@ -5626,7 +6036,6 @@ void TwitchChannel::refreshActivePoll()
                     {
                         return;
                     }
-
 
                     auto merged = **current;
                     mergeMissingPollDetails(merged, *poll);
@@ -5698,9 +6107,8 @@ void TwitchChannel::handleChatWarningPubSub(const QJsonObject &payload)
     const auto targetId = data.value("target_id").toString();
     const auto auth = MoltorinoAuth::resolveCurrentUserToken();
     const auto expectedTargetId =
-        auth.userId.isEmpty()
-            ? (account ? account->getUserId() : QString())
-            : auth.userId;
+        auth.userId.isEmpty() ? (account ? account->getUserId() : QString())
+                              : auth.userId;
     if (!targetId.isEmpty() &&
         (expectedTargetId.isEmpty() || targetId != expectedTargetId))
     {
@@ -5813,10 +6221,12 @@ void TwitchChannel::refreshChatWarningIfStale(bool force, bool notifyOnError)
         [weak, requestToken, requestRevision, requestRoomId,
          authGeneration](std::optional<ChatWarning> warning) mutable {
             runInGuiThread([weak, requestToken, requestRevision, requestRoomId,
-                            authGeneration, warning = std::move(warning)]() mutable {
+                            authGeneration,
+                            warning = std::move(warning)]() mutable {
                 auto shared =
                     std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
-                if (!shared || shared->personalAuthGeneration_ != authGeneration)
+                if (!shared ||
+                    shared->personalAuthGeneration_ != authGeneration)
                 {
                     return;
                 }
@@ -5859,7 +6269,8 @@ void TwitchChannel::refreshChatWarningIfStale(bool force, bool notifyOnError)
                             authGeneration, notifyOnError, error] {
                 auto shared =
                     std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
-                if (!shared || shared->personalAuthGeneration_ != authGeneration)
+                if (!shared ||
+                    shared->personalAuthGeneration_ != authGeneration)
                 {
                     return;
                 }
@@ -5880,8 +6291,8 @@ void TwitchChannel::refreshChatWarningIfStale(bool force, bool notifyOnError)
                 {
                     shared->addSystemMessage(
                         "Failed to load warning: " +
-                        normalizeMoltorinoAuthError(
-                            "viewing Twitch warnings", error));
+                        normalizeMoltorinoAuthError("viewing Twitch warnings",
+                                                    error));
                 }
             });
         });
@@ -5924,7 +6335,8 @@ void TwitchChannel::acknowledgeChatWarning()
                             authGeneration] {
                 auto shared =
                     std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
-                if (!shared || shared->personalAuthGeneration_ != authGeneration)
+                if (!shared ||
+                    shared->personalAuthGeneration_ != authGeneration)
                 {
                     return;
                 }
@@ -5947,7 +6359,8 @@ void TwitchChannel::acknowledgeChatWarning()
                             authGeneration, error] {
                 auto shared =
                     std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
-                if (!shared || shared->personalAuthGeneration_ != authGeneration)
+                if (!shared ||
+                    shared->personalAuthGeneration_ != authGeneration)
                 {
                     return;
                 }
@@ -5963,8 +6376,8 @@ void TwitchChannel::acknowledgeChatWarning()
                 }
                 shared->addSystemMessage(
                     "Failed to acknowledge warning: " +
-                    normalizeMoltorinoAuthError(
-                        "acknowledging Twitch warnings", error));
+                    normalizeMoltorinoAuthError("acknowledging Twitch warnings",
+                                                error));
                 shared->showPendingChatWarningIfVisible();
             });
         });
@@ -6157,14 +6570,16 @@ void TwitchChannel::refreshChannelPoints()
 
     if (!authTokenHasKnownIdentity(auth) && this->isBroadcaster())
     {
-        const bool wasInFlight = this->channelPointsFetchInFlight_.exchange(false);
+        const bool wasInFlight =
+            this->channelPointsFetchInFlight_.exchange(false);
         clearUnavailablePoints(true, wasInFlight);
         return;
     }
 
     if (authTokenBelongsToChannel(auth, *this))
     {
-        const bool wasInFlight = this->channelPointsFetchInFlight_.exchange(false);
+        const bool wasInFlight =
+            this->channelPointsFetchInFlight_.exchange(false);
         clearUnavailablePoints(true, wasInFlight);
         return;
     }
@@ -6200,8 +6615,7 @@ void TwitchChannel::refreshChannelPoints()
                 {
                     return;
                 }
-                auto *channel =
-                    dynamic_cast<TwitchChannel *>(shared.get());
+                auto *channel = dynamic_cast<TwitchChannel *>(shared.get());
                 if (!channel ||
                     channel->personalAuthGeneration_ != authGeneration)
                 {
@@ -6214,8 +6628,10 @@ void TwitchChannel::refreshChannelPoints()
                     channel->channelPointsChanged.invoke();
                     return;
                 }
-                const auto currentAuth = MoltorinoAuth::resolveCurrentUserToken();
-                if (!currentAuth.hasToken() || currentAuth.token != requestToken)
+                const auto currentAuth =
+                    MoltorinoAuth::resolveCurrentUserToken();
+                if (!currentAuth.hasToken() ||
+                    currentAuth.token != requestToken)
                 {
                     channel->refreshChannelPointsIfStale(true);
                     return;
@@ -6240,8 +6656,7 @@ void TwitchChannel::refreshChannelPoints()
                 {
                     return;
                 }
-                auto *channel =
-                    dynamic_cast<TwitchChannel *>(shared.get());
+                auto *channel = dynamic_cast<TwitchChannel *>(shared.get());
                 if (!channel ||
                     channel->personalAuthGeneration_ != authGeneration)
                 {
@@ -6254,15 +6669,17 @@ void TwitchChannel::refreshChannelPoints()
                     channel->channelPointsChanged.invoke();
                     return;
                 }
-                const auto currentAuth = MoltorinoAuth::resolveCurrentUserToken();
-                if (!currentAuth.hasToken() || currentAuth.token != requestToken)
+                const auto currentAuth =
+                    MoltorinoAuth::resolveCurrentUserToken();
+                if (!currentAuth.hasToken() ||
+                    currentAuth.token != requestToken)
                 {
                     channel->refreshChannelPointsIfStale(true);
                     return;
                 }
 
-                channel->lastChannelPointsError_ =
-                    normalizeMoltorinoAuthError("loading channel points", error);
+                channel->lastChannelPointsError_ = normalizeMoltorinoAuthError(
+                    "loading channel points", error);
                 qCWarning(chatterinoTwitch)
                     << "[Points] Failed to fetch points for"
                     << channel->getName() << ':' << error;
@@ -6360,6 +6777,7 @@ void TwitchChannel::handleRoomIdChanged()
     }
     this->invalidatePinnedMessageRefresh();
     const auto roomId = this->roomId();
+    const bool deferHeavyLoads = this->startupLoadsDeferred_;
     this->refreshPubSub();
     this->refreshBadges();
     this->refreshCheerEmotes();
@@ -6367,6 +6785,11 @@ void TwitchChannel::handleRoomIdChanged()
     this->joinBttvChannel();
     this->listenSevenTVCosmetics();
     getApp()->getTwitchLiveController()->add(this->sharedFromThis());
+
+    if (deferHeavyLoads)
+    {
+        return;
+    }
 
     this->refreshFFZChannelEmotes(false);
     this->refreshBTTVChannelEmotes(false);
@@ -6502,8 +6925,9 @@ std::uint64_t TwitchChannel::moderatorStatusRevision() const
     return this->moderatorStatusRevision_;
 }
 
-void TwitchChannel::setKnownModeratorStatus(const QString &login, bool moderator,
-                                           const QDateTime &changedAt)
+void TwitchChannel::setKnownModeratorStatus(const QString &login,
+                                            bool moderator,
+                                            const QDateTime &changedAt)
 {
     assertInGuiThread();
     const auto key = login.toLower();
@@ -6531,8 +6955,8 @@ void TwitchChannel::setKnownModeratorStatus(const QString &login, bool moderator
     this->targetModeratorChanged.invoke(key);
 }
 
-std::optional<TwitchChannel::ModeratorStatus> TwitchChannel::knownModeratorStatus(
-    const QString &login) const
+std::optional<TwitchChannel::ModeratorStatus>
+    TwitchChannel::knownModeratorStatus(const QString &login) const
 {
     assertInGuiThread();
     const auto it = this->targetModeratorStates_.find(login.toLower());

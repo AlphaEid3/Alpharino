@@ -9,8 +9,8 @@
 #include "common/QLogging.hpp"
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/automod/AutoModReviewController.hpp"
-#include "controllers/commands/Command.hpp"
 #include "controllers/commands/builtin/twitch/Pin.hpp"
+#include "controllers/commands/Command.hpp"
 #include "controllers/commands/CommandController.hpp"
 #include "controllers/emotes/EmoteController.hpp"
 #include "controllers/filters/FilterSet.hpp"
@@ -18,6 +18,7 @@
 #include "controllers/recording/ChatRecordingController.hpp"
 #include "controllers/recording/ChatRecordingMessage.hpp"
 #include "debug/Benchmark.hpp"
+#include "debug/StartupTrace.hpp"
 #include "messages/Emote.hpp"
 #include "messages/Image.hpp"
 #include "messages/layouts/MessageLayout.hpp"
@@ -38,12 +39,15 @@
 #include "providers/tiktok/TikTokChannel.hpp"
 #include "providers/tiktok/TikTokChatServer.hpp"
 #include "providers/tiktok/TikTokMessageBuilder.hpp"
+#include "providers/translation/HoverTranslate.hpp"
+#include "providers/translation/Translator.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
-#include "providers/translation/Translator.hpp"
 #include "providers/youtube/YouTubeAccount.hpp"
 #include "providers/youtube/YouTubeChannel.hpp"
+#include "providers/youtube/YouTubeChatServer.hpp"
 #include "providers/youtube/YouTubeMessageBuilder.hpp"
 #include "singletons/Resources.hpp"
 #include "singletons/Settings.hpp"
@@ -66,6 +70,7 @@
 #include "widgets/dialogs/ModerationReportDialog.hpp"
 #include "widgets/dialogs/ReplyThreadPopup.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
+#include "widgets/dialogs/UnbanRequestHelperDialog.hpp"
 #include "widgets/dialogs/UserInfoPopup.hpp"
 #include "widgets/helper/ScrollbarHighlight.hpp"
 #include "widgets/helper/SearchPopup.hpp"
@@ -97,8 +102,8 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
-#include <QScreen>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QSet>
 #include <QStringBuilder>
 #include <QTimer>
@@ -111,6 +116,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <unordered_map>
 #include <utility>
@@ -620,8 +626,7 @@ bool isTranslatableContentElement(const MessageElement &element,
                       MessageElementFlag::RepeatedMessageCounter,
                       MessageElementFlag::ReplyButton,
                       MessageElementFlag::ModeratorTools,
-                      MessageElementFlag::Timestamp,
-                      MessageElementFlag::Badges,
+                      MessageElementFlag::Timestamp, MessageElementFlag::Badges,
                       MessageElementFlag::Username,
                       MessageElementFlag::KickUsername,
                       MessageElementFlag::ChannelName}))
@@ -634,12 +639,11 @@ bool isTranslatableContentElement(const MessageElement &element,
         return false;
     }
 
-    return flags.hasAny({MessageElementFlag::Text, MessageElementFlag::Emote,
-                         MessageElementFlag::EmojiAll,
-                         MessageElementFlag::BitsStatic,
-                         MessageElementFlag::BitsAnimated,
-                         MessageElementFlag::BitsAmount,
-                         MessageElementFlag::Mention});
+    return flags.hasAny(
+        {MessageElementFlag::Text, MessageElementFlag::Emote,
+         MessageElementFlag::EmojiAll, MessageElementFlag::BitsStatic,
+         MessageElementFlag::BitsAnimated, MessageElementFlag::BitsAmount,
+         MessageElementFlag::Mention});
 }
 
 bool shouldPreserveAfterTranslatedContent(const MessageElement &element)
@@ -718,8 +722,9 @@ TranslationRequestText prepareTranslationRequestText(
             continue;
         }
 
-        const auto placeholder = QStringLiteral("MOLTOEMOTE%1").arg(
-            placeholderIndex++, 4, 10, QLatin1Char('0'));
+        const auto placeholder =
+            QStringLiteral("MOLTOEMOTE%1")
+                .arg(placeholderIndex++, 4, 10, QLatin1Char('0'));
         placeholderEmotes.insert(placeholder, *emoteIt);
         word = placeholder;
     }
@@ -792,19 +797,18 @@ void appendTranslatedContent(std::vector<std::unique_ptr<MessageElement>> &out,
         for (const auto &variant :
              getApp()->getEmotes()->getEmojis()->parse(word))
         {
-            std::visit(
-                variant::Overloaded{
-                    [&](const EmotePtr &emote) {
-                        builder.emplace<EmoteElement>(
-                            emote, MessageElementFlag::EmojiAll);
-                    },
-                    [&](QStringView text) {
-                        appendTranslatedTextPart(builder, text, channel,
-                                                 placeholderEmotes,
-                                                 originalEmotes);
-                    },
-                },
-                variant);
+            std::visit(variant::Overloaded{
+                           [&](const EmotePtr &emote) {
+                               builder.emplace<EmoteElement>(
+                                   emote, MessageElementFlag::EmojiAll);
+                           },
+                           [&](QStringView text) {
+                               appendTranslatedTextPart(builder, text, channel,
+                                                        placeholderEmotes,
+                                                        originalEmotes);
+                           },
+                       },
+                       variant);
         }
     }
 
@@ -824,13 +828,10 @@ void appendTranslatedContent(std::vector<std::unique_ptr<MessageElement>> &out,
     }
 }
 
-MessagePtrMut makeTranslatedMessage(const MessagePtr &message,
-                                    const TranslationResult &translation,
-                                    const QString &targetLanguage,
-                                    const QString &targetLanguageName,
-                                    Channel *channel,
-                                    const QHash<QString, EmotePtr>
-                                        &placeholderEmotes)
+MessagePtrMut makeTranslatedMessage(
+    const MessagePtr &message, const TranslationResult &translation,
+    const QString &targetLanguage, const QString &targetLanguageName,
+    Channel *channel, const QHash<QString, EmotePtr> &placeholderEmotes)
 {
     auto sourceMessage = originalMessageForTranslation(message);
     if (sourceMessage == nullptr)
@@ -843,11 +844,11 @@ MessagePtrMut makeTranslatedMessage(const MessagePtr &message,
         translation.translatedText, placeholderEmotes);
     translated->translatedFrom = sourceMessage;
     translated->messageText = translatedText;
-    translated->searchText = sourceMessage->searchText + QStringLiteral(" ") +
-                             translatedText;
+    translated->searchText =
+        sourceMessage->searchText + QStringLiteral(" ") + translatedText;
 
-    const auto contentStart = std::ranges::find_if(
-        sourceMessage->elements, [&](const auto &element) {
+    const auto contentStart =
+        std::ranges::find_if(sourceMessage->elements, [&](const auto &element) {
             return isTranslatableContentElement(*element, *sourceMessage);
         });
     if (contentStart == sourceMessage->elements.end())
@@ -994,11 +995,10 @@ QHash<QString, int> &autoTranslationInFlightByChannel()
     return requests;
 }
 
-bool shouldApplyAutomaticTranslation(const MessagePtr &message,
-                                     const TranslationResult &translation,
-                                     const QString &targetLanguage,
-                                     const QHash<QString, EmotePtr>
-                                         &placeholderEmotes)
+bool shouldApplyAutomaticTranslation(
+    const MessagePtr &message, const TranslationResult &translation,
+    const QString &targetLanguage,
+    const QHash<QString, EmotePtr> &placeholderEmotes)
 {
     const auto detectedLanguage =
         normalizedLanguageCode(translation.detectedLanguage);
@@ -1016,8 +1016,7 @@ bool shouldApplyAutomaticTranslation(const MessagePtr &message,
 
 void translateMessageForChannel(const ChannelPtr &channel,
                                 const MessagePtr &message, QObject *caller,
-                                bool showErrors,
-                                bool skipSameLanguage,
+                                bool showErrors, bool skipSameLanguage,
                                 std::function<void()> onFinished = {})
 {
     if (channel == nullptr)
@@ -1037,8 +1036,7 @@ void translateMessageForChannel(const ChannelPtr &channel,
     {
         if (showErrors)
         {
-            channel->addSystemMessage(
-                "There is no message text to translate.");
+            channel->addSystemMessage("There is no message text to translate.");
         }
         if (onFinished)
         {
@@ -1054,13 +1052,11 @@ void translateMessageForChannel(const ChannelPtr &channel,
     requestTextTranslation(
         requestText.text, targetLanguage, caller,
         [channel, message, targetLanguage, targetLanguageName, showErrors,
-         skipSameLanguage,
-         placeholderEmotes = requestText.placeholderEmotes](
+         skipSameLanguage, placeholderEmotes = requestText.placeholderEmotes](
             const TranslationResult &translation) {
             if (skipSameLanguage &&
-                !shouldApplyAutomaticTranslation(message, translation,
-                                                 targetLanguage,
-                                                 placeholderEmotes))
+                !shouldApplyAutomaticTranslation(
+                    message, translation, targetLanguage, placeholderEmotes))
             {
                 return;
             }
@@ -1626,6 +1622,15 @@ ChannelView::ChannelView(InternalCtor /*tag*/, QWidget *parent, Split *split,
         this->scrollUpdateRequested();
     });
 
+    this->connectionMessageTimer_.setSingleShot(true);
+    // A coarse timer can fire 5% early (15s on a 5 minute delay)
+    this->connectionMessageTimer_.setTimerType(Qt::PreciseTimer);
+    QObject::connect(&this->connectionMessageTimer_, &QTimer::timeout, this,
+                     [this] {
+                         this->queueLayout();
+                         this->scheduleConnectionMessageHiding();
+                     });
+
     this->grabGesture(Qt::PanGesture);
 
     // TODO: Figure out if we need this, and if so, why
@@ -1841,6 +1846,107 @@ void ChannelView::hideTooltip()
     }
 }
 
+void ChannelView::cancelHoverTranslation()
+{
+    ++this->hoverTranslateGeneration_;
+    this->hoverTranslateKey_.clear();
+}
+
+void ChannelView::presentHoverTranslation(const QString &language,
+                                          const QString &english,
+                                          bool englishSource, bool unavailable,
+                                          bool forced)
+{
+    if (!forced && (englishSource || (!unavailable && english.isEmpty())))
+    {
+        return;
+    }
+    QString text;
+    if (unavailable || english.isEmpty())
+    {
+        text = QStringLiteral("Translation unavailable");
+    }
+    else if (language.isEmpty())
+    {
+        text = english;
+    }
+    else
+    {
+        text = language + QLatin1Char('\n') + english;
+    }
+    auto *tooltipWidget = this->ensureTooltipWidget();
+    this->clearPendingLinkInfo();
+    tooltipWidget->setWordWrap(true);
+    tooltipWidget->setOne(TooltipEntry{
+        .image = nullptr,
+        .text = text,
+    });
+    tooltipWidget->moveTo(QCursor::pos() + QPoint(16, 16),
+                          widgets::BoundsChecking::CursorPosition);
+    tooltipWidget->show();
+}
+
+bool ChannelView::offerHoverTranslation(const MessagePtr &message,
+                                        bool textHover)
+{
+    if (!textHover || !getSettings()->translateNonEnglishOnHover)
+    {
+        if (!textHover)
+        {
+            this->cancelHoverTranslation();
+        }
+        return false;
+    }
+    if (message == nullptr ||
+        message->flags.hasAny(
+            {MessageFlag::System, MessageFlag::Whisper, MessageFlag::Timeout}))
+    {
+        this->cancelHoverTranslation();
+        return false;
+    }
+    const auto text = messageTextForTranslation(message);
+    if (!hoverTranslateWorthAsking(text))
+    {
+        this->cancelHoverTranslation();
+        return false;
+    }
+    const auto key = message->id.isEmpty() ? text : message->id;
+    if (const auto cached = cachedHoverTranslation(key))
+    {
+        if (cached->englishSource)
+        {
+            return false;
+        }
+        this->presentHoverTranslation(cached->language, cached->english,
+                                      cached->englishSource,
+                                      cached->unavailable, false);
+        return true;
+    }
+    if (this->hoverTranslateKey_ == key)
+    {
+        return false;
+    }
+    this->hoverTranslateKey_ = key;
+    const auto generation = ++this->hoverTranslateGeneration_;
+    QTimer::singleShot(400, this, [this, generation, key, text] {
+        if (generation != this->hoverTranslateGeneration_)
+        {
+            return;
+        }
+        requestHoverTranslation(
+            key, text, [this, generation](HoverTranslation result) {
+                if (generation != this->hoverTranslateGeneration_)
+                {
+                    return;
+                }
+                this->presentHoverTranslation(result.language, result.english,
+                                              result.englishSource,
+                                              result.unavailable, false);
+            });
+    });
+    return false;
+}
+
 void ChannelView::releaseTooltip()
 {
     this->clearPendingLinkInfo();
@@ -1909,6 +2015,12 @@ void ChannelView::initializeSignals()
     getSettings()->continuousSplitBackground.connect(
         [this] {
             this->update();
+        },
+        this->signalHolder_, false);
+
+    getSettings()->hideConnectionMessagesAfter.connect(
+        [this] {
+            this->scheduleConnectionMessageHiding();
         },
         this->signalHolder_, false);
 
@@ -2515,7 +2627,10 @@ void ChannelView::performLayout(bool causedByScrollbar, bool disableAnimation)
         this->hoveredLayoutElement_ = nullptr;
         this->hoveredElementRect_ = {};
     }
-    this->layoutQueued_ = false;
+    if (!causedByScrollbar)
+    {
+        this->layoutQueued_ = false;
+    }
 
     /// Get messages and check if there are at least 1
     const auto &messages = this->getMessagesSnapshot();
@@ -3257,6 +3372,13 @@ ChannelPtr ChannelView::inferChannel(const Message &msg,
         break;
     }
 
+    if (auto *feed = dynamic_cast<activityfeed::Feed *>(base.get()))
+    {
+        if (auto source = feed->sourceFor(msg))
+        {
+            return source;
+        }
+    }
     auto *mc = dynamic_cast<MultiChannel *>(base.get());
     if (!mc)
     {
@@ -3739,6 +3861,8 @@ void ChannelView::setChannel(const ChannelPtr &underlyingChannel,
             handleChan(underlyingChannel.get());
         }
     }
+
+    this->scheduleConnectionMessageHiding();
 }
 
 void ChannelView::setFilters(const QList<QUuid> &ids)
@@ -4655,6 +4779,13 @@ bool ChannelView::hasSourceChannel() const
 void ChannelView::messageAppended(MessagePtr &message,
                                   std::optional<MessageFlags> overridingFlags)
 {
+    // A newer message expires after the pending ones, so keep a running timer
+    if (message->isConnectionMessage() &&
+        !this->connectionMessageTimer_.isActive())
+    {
+        this->scheduleConnectionMessageHiding();
+    }
+
     auto *messageFlags = &message->flags;
     if (overridingFlags)
     {
@@ -4775,10 +4906,31 @@ void ChannelView::messageAppended(MessagePtr &message,
         }
     }
 
-    this->queueLayout();
-    if (!this->isVisible())
+    if (this->isVisible() && this->context_ == Context::None &&
+        this->channel_->getType() == Channel::Type::Twitch)
     {
-        this->releaseHiddenMessageLayouts();
+        // An IRC read can deliver many messages in one event-loop turn.
+        // Keep adding them in order, then lay out the view once.
+        this->layoutQueued_ = true;
+        if (!this->appendLayoutScheduled_)
+        {
+            this->appendLayoutScheduled_ = true;
+            QTimer::singleShot(0, this, [this] {
+                this->appendLayoutScheduled_ = false;
+                if (this->layoutQueued_ && this->isVisible())
+                {
+                    this->performLayout(false);
+                }
+            });
+        }
+    }
+    else
+    {
+        this->queueLayout();
+        if (!this->isVisible())
+        {
+            this->releaseHiddenMessageLayouts();
+        }
     }
 }
 
@@ -4965,6 +5117,17 @@ void ChannelView::messagePrepended(MessagePtr &message,
 
 void ChannelView::messageAddedAtStart(std::vector<MessagePtr> &messages)
 {
+    if (!messages.empty())
+    {
+        const auto channelName =
+            this->channel_ ? this->channel_->getName() : QString();
+        noteStartupEvent(
+            QStringLiteral("history channel=%1 count=%2 onscreen=%3")
+                .arg(channelName)
+                .arg(messages.size())
+                .arg(this->isVisible() ? 1 : 0));
+    }
+
     if (!this->messageLayoutsMaterialized_)
     {
         const auto retained = this->channel_->countMessages();
@@ -5085,6 +5248,13 @@ void ChannelView::messageAddedAtStart(std::vector<MessagePtr> &messages)
 void ChannelView::messageReplaced(size_t hint, const MessagePtr &prev,
                                   const MessagePtr &replacement)
 {
+    // "disconnected" gets replaced with "reconnected"
+    if (replacement->isConnectionMessage() &&
+        !this->connectionMessageTimer_.isActive())
+    {
+        this->scheduleConnectionMessageHiding();
+    }
+
     if (!this->messageLayoutsMaterialized_)
     {
         if (this->virtualizedScrollAnchor_ == prev)
@@ -5138,8 +5308,8 @@ void ChannelView::messageReplaced(size_t hint, const MessagePtr &prev,
         this->highlightedMessage_ == oldItem.get();
 
     this->scrollBar_->replaceHighlight(
-        index,
-        scrollbarHighlightForMessage(replacement, this->nukePreviewMessageIds_));
+        index, scrollbarHighlightForMessage(replacement,
+                                            this->nukePreviewMessageIds_));
 
     this->messages_.replaceItem(index, newItem);
     if (replacesLastRead || replacesPendingLastRead)
@@ -5159,6 +5329,39 @@ void ChannelView::messageReplaced(size_t hint, const MessagePtr &prev,
         this->highlightedMessage_ = newItem.get();
     }
     this->queueLayout();
+}
+
+void ChannelView::scheduleConnectionMessageHiding()
+{
+    this->connectionMessageTimer_.stop();
+
+    const int delay = getSettings()->hideConnectionMessagesAfter;
+    if (delay <= 0)
+    {
+        return;
+    }
+
+    const qint64 delayMsecs = delay * 1000LL;
+    std::optional<qint64> nextMsecs;
+    for (const auto &message : this->channel_->getMessageSnapshot())
+    {
+        if (!message->isConnectionMessage())
+        {
+            continue;
+        }
+        const qint64 remaining = delayMsecs - message->msecsSinceParsed();
+        if (remaining > 0 && (!nextMsecs || remaining < *nextMsecs))
+        {
+            nextMsecs = remaining;
+        }
+    }
+
+    if (nextMsecs)
+    {
+        // settings.json can be edited by hand
+        this->connectionMessageTimer_.start(static_cast<int>(
+            std::min<qint64>(*nextMsecs, std::numeric_limits<int>::max())));
+    }
 }
 
 void ChannelView::messagesUpdated()
@@ -5639,15 +5842,24 @@ MessageElementFlags ChannelView::getFlags() const
         {
             flags.set(MessageElementFlag::RepeatedMessageCounter);
         }
+        const bool isActivity =
+            this->underlyingChannel_ && this->underlyingChannel_->getType() ==
+                                            Channel::Type::TwitchActivity;
         if (this->underlyingChannel_ ==
                 getApp()->getTwitch()->getMentionsChannel() ||
             this->underlyingChannel_ ==
                 getApp()->getTwitch()->getLiveChannel() ||
             this->underlyingChannel_ ==
-                getApp()->getTwitch()->getAutomodChannel())
+                getApp()->getTwitch()->getAutomodChannel() ||
+            isActivity)
         {
             flags.set(MessageElementFlag::ChannelName);
             flags.unset(MessageElementFlag::ChannelPointReward);
+        }
+        // The feed mixes platforms, so mark each line like multi-chat does
+        if (isActivity)
+        {
+            flags.set(MessageElementFlag::PlatformBadgeAlways);
         }
     }
 
@@ -5802,7 +6014,8 @@ bool ChannelView::canReplyToMessage(const MessagePtr &message) const
     if (!source ||
         (!source->isTwitchOrKickChannel() && !source->isYouTubeChannel()) ||
         source->getType() == Channel::Type::TwitchWhispers ||
-        source->getType() == Channel::Type::TwitchLive)
+        source->getType() == Channel::Type::TwitchLive ||
+        source->getType() == Channel::Type::TwitchActivity)
     {
         return false;
     }
@@ -6295,6 +6508,7 @@ void ChannelView::enterEvent(QEvent * /*event*/)
 
 void ChannelView::leaveEvent(QEvent * /*event*/)
 {
+    this->cancelHoverTranslation();
     this->hideTooltip();
     this->clearHoveredAnimation();
 
@@ -6398,6 +6612,7 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
     {
         this->clearHoveredAnimation();
         this->setCursor(Qt::ArrowCursor);
+        this->cancelHoverTranslation();
         this->hideTooltip();
         return;
     }
@@ -6532,9 +6747,15 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
         }
     }
 
-    if (tooltip.isEmpty() ||
-        (!isFragmentTooltip && !isPaintTooltip && isLinkValid && isNotEmote &&
-         !getSettings()->linkInfoTooltip))
+    const bool hoverTranslationShown =
+        this->offerHoverTranslation(layout->getMessagePtr(), tooltip.isEmpty());
+    if (hoverTranslationShown)
+    {
+        // The English tooltip is already visible.
+    }
+    else if (tooltip.isEmpty() ||
+             (!isFragmentTooltip && !isPaintTooltip && isLinkValid &&
+              isNotEmote && !getSettings()->linkInfoTooltip))
     {
         this->hideTooltip();
     }
@@ -6981,6 +7202,7 @@ void ChannelView::mouseReleaseEvent(QMouseEvent *event)
                             QUrl(u"https://www.twitch.tv/" % userName));
                         break;
                     case Channel::Type::TwitchMentions:
+                    case Channel::Type::TwitchActivity:
                         openTwitchUsercard(layout->getMessage()->channelName,
                                            userName);
                         break;
@@ -7293,6 +7515,40 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
                     });
 
     auto contextMessage = layout->getMessagePtr();
+    if (auto feed = std::dynamic_pointer_cast<activityfeed::Feed>(
+            this->underlyingChannel_))
+    {
+        if (const auto type = feed->eventType(contextMessage))
+        {
+            menu->addSeparator();
+            if (!contextMessage->loginName.isEmpty())
+            {
+                const auto &name = contextMessage->displayName.isEmpty()
+                                       ? contextMessage->loginName
+                                       : contextMessage->displayName;
+                HiddenUser user{hiddenUserPlatform(contextMessage->platform),
+                                contextMessage->userID,
+                                contextMessage->loginName,
+                                {}};
+                menu->addAction(u"Hide alerts from %1"_s.arg(name),
+                                [feed, user] {
+                                    auto config = feed->config();
+                                    config.hiddenAccounts.append(user);
+                                    feed->setConfig(std::move(config));
+                                    getApp()->getWindows()->queueSave();
+                                });
+            }
+            menu->addAction(
+                u"Hide all %1"_s.arg(activityfeed::eventTypeName(*type)),
+                [feed, type = *type] {
+                    auto config = feed->config();
+                    config.disabled.insert(type);
+                    feed->setConfig(std::move(config));
+                    getApp()->getWindows()->queueSave();
+                });
+            menu->addSeparator();
+        }
+    }
     if (contextMessage->translatedFrom != nullptr)
     {
         menu->addAction("Show &original", [channel = this->underlyingChannel_,
@@ -7316,6 +7572,27 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
                 });
             translateAction->setEnabled(
                 !messageTextForTranslation(contextMessage).isEmpty());
+        }
+        if (getSettings()->translateNonEnglishOnHover &&
+            !messageTextForTranslation(contextMessage).isEmpty())
+        {
+            menu->addAction("Translate", [this, contextMessage] {
+                const auto text = messageTextForTranslation(contextMessage);
+                const auto key =
+                    contextMessage->id.isEmpty() ? text : contextMessage->id;
+                const auto generation = ++this->hoverTranslateGeneration_;
+                this->hoverTranslateKey_ = key;
+                requestHoverTranslation(
+                    key, text, [this, generation](HoverTranslation result) {
+                        if (generation != this->hoverTranslateGeneration_)
+                        {
+                            return;
+                        }
+                        this->presentHoverTranslation(
+                            result.language, result.english,
+                            result.englishSource, result.unavailable, true);
+                    });
+            });
         }
     }
 
@@ -7429,8 +7706,7 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
     }
 
     // Pin / Unpin action (outside Moderate submenu)
-    if (auto *twitchChannel =
-            dynamic_cast<TwitchChannel *>(chan.get()))
+    if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(chan.get()))
     {
         const bool canUseModerateMenu = twitchChannel->hasModRights();
         if (!layout->getMessage()->id.isEmpty() &&
@@ -7565,23 +7841,23 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
             }
         }
 
-        auto *deleteAction = moderateMenu->addAction(
-            "&Delete message", [chan, id] {
-                auto *twitchChannel = dynamic_cast<TwitchChannel *>(chan.get());
-                if (twitchChannel)
-                {
-                    twitchChannel->deleteMessagesAs(
-                        id, getApp()->getAccounts()->twitch.getCurrent().get());
-                }
-                else if (auto *kc = dynamic_cast<KickChannel *>(chan.get()))
-                {
-                    kc->deleteMessage(id);
-                }
-                else if (auto *youtube = dynamic_cast<YouTubeChannel *>(chan.get()))
-                {
-                    youtube->deleteMessage(id);
-                }
-            });
+        auto *deleteAction = moderateMenu->addAction("&Delete message", [chan,
+                                                                         id] {
+            auto *twitchChannel = dynamic_cast<TwitchChannel *>(chan.get());
+            if (twitchChannel)
+            {
+                twitchChannel->deleteMessagesAs(
+                    id, getApp()->getAccounts()->twitch.getCurrent().get());
+            }
+            else if (auto *kc = dynamic_cast<KickChannel *>(chan.get()))
+            {
+                kc->deleteMessage(id);
+            }
+            else if (auto *youtube = dynamic_cast<YouTubeChannel *>(chan.get()))
+            {
+                youtube->deleteMessage(id);
+            }
+        });
         deleteAction->setEnabled(!id.isEmpty());
 
         if (youtubeChannel != nullptr)
@@ -8047,6 +8323,13 @@ void ChannelView::showYouTubeUserPopup(const MessagePtr &message,
             contextChannel = search->sourceChannelForMessage(message);
         }
     }
+    if (contextChannel &&
+        contextChannel->getType() == Channel::Type::TwitchActivity &&
+        !message->channelName.isEmpty())
+    {
+        contextChannel =
+            getApp()->getYouTubeChatServer()->getOrCreate(message->channelName);
+    }
     if (!std::dynamic_pointer_cast<YouTubeChannel>(contextChannel))
     {
         return;
@@ -8234,6 +8517,8 @@ bool ChannelView::mayContainMessage(const MessagePtr &message)
             return message->flags.has(MessageFlag::System);
         case Channel::Type::TwitchAutomod:
             return message->flags.has(MessageFlag::AutoMod);
+        case Channel::Type::TwitchActivity:
+            return true;
         case Channel::Type::TwitchEnd:  // TODO: not used?
         case Channel::Type::None:       // Unspecific
         case Channel::Type::Misc:       // Unspecific
@@ -8359,7 +8644,8 @@ void ChannelView::handleLinkClick(QMouseEvent *event, const Link &link,
                 }
             }
 
-            if (value.startsWith("/pin") && (value == "/pin" || value.startsWith("/pin ")))
+            if (value.startsWith("/pin") &&
+                (value == "/pin" || value.startsWith("/pin ")))
             {
                 auto *tc = dynamic_cast<TwitchChannel *>(channel.get());
                 if (tc)
@@ -8483,9 +8769,8 @@ void ChannelView::handleLinkClick(QMouseEvent *event, const Link &link,
         break;
 
         case Link::AcknowledgeChatWarning: {
-            auto channel =
-                std::dynamic_pointer_cast<TwitchChannel>(
-                    getApp()->getTwitch()->getChannelOrEmptyByID(link.value));
+            auto channel = std::dynamic_pointer_cast<TwitchChannel>(
+                getApp()->getTwitch()->getChannelOrEmptyByID(link.value));
 
             if (channel == nullptr)
             {
@@ -8512,6 +8797,21 @@ void ChannelView::handleLinkClick(QMouseEvent *event, const Link &link,
 
         case Link::OpenAccountsPage: {
             SettingsDialog::showDialog(SettingsDialogPreference::Accounts);
+        }
+        break;
+
+        case Link::OpenUnbanRequest: {
+            const auto target = parseUnbanRequestLink(link.value);
+            showUnbanRequestHelper(target.channelId, target.channelLogin, this,
+                                   target.requestId);
+        }
+        break;
+
+        case Link::MuteSharedChatSource: {
+            if (this->split_ != nullptr)
+            {
+                this->split_->toggleSharedChatSourceMute(link.value);
+            }
         }
         break;
         case Link::JumpToChannel: {
@@ -8543,8 +8843,9 @@ void ChannelView::handleLinkClick(QMouseEvent *event, const Link &link,
             }
 
             const auto caseSensitivity =
-                searchPlatform == MessagePlatform::YouTube ? Qt::CaseSensitive
-                                                          : Qt::CaseInsensitive;
+                searchPlatform == MessagePlatform::YouTube
+                    ? Qt::CaseSensitive
+                    : Qt::CaseInsensitive;
             for (auto *page : openPages)
             {
                 auto splits = page->getSplits();
@@ -8961,7 +9262,8 @@ bool ChannelView::canReplyToMessages() const
                (channel->isTwitchOrKickChannel() ||
                 channel->isYouTubeChannel()) &&
                channel->getType() != Channel::Type::TwitchWhispers &&
-               channel->getType() != Channel::Type::TwitchLive;
+               channel->getType() != Channel::Type::TwitchLive &&
+               channel->getType() != Channel::Type::TwitchActivity;
     };
     if (const auto *multi =
             dynamic_cast<MultiChannel *>(this->underlyingChannel_.get()))

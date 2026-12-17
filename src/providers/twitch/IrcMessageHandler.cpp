@@ -19,6 +19,8 @@
 #include "messages/MessageElement.hpp"
 #include "messages/MessageSink.hpp"
 #include "messages/MessageThread.hpp"
+#include "providers/twitch/ActivityFeed.hpp"
+#include "providers/twitch/ModerationHistory.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchAccountManager.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
@@ -120,7 +122,7 @@ const QSet<QString> SPECIAL_MESSAGE_TYPES{
 };
 
 const QSet<QString> SUB_MESSAGE_TYPES{
-    "sub",              //
+    "sub",  //
     "subgift",
     "resub",
 };
@@ -408,8 +410,7 @@ bool isWarningAcknowledgeNotice(const QString &text)
     return text.startsWith(
                "You received a Warning from a moderator in this channel.",
                Qt::CaseInsensitive) ||
-           text.contains("Acknowledge the Warning at",
-                         Qt::CaseInsensitive);
+           text.contains("Acknowledge the Warning at", Qt::CaseInsensitive);
 }
 
 bool isRaidCanceledNoticeText(const QString &text)
@@ -682,6 +683,37 @@ void IrcMessageHandler::handleClearChatMessage(Communi::IrcMessage *message)
     }
 
     auto time = calculateMessageTime(message);
+    if (!clearChat.disableAllMessages && !message->tags().has("historical"))
+    {
+        const auto tags = message->tags();
+        moderation_history::Event event;
+        event.login = clearChat.username.value_or(QString());
+        event.userId = tags.getOrEmpty("target-user-id");
+        event.channel = chanName;
+        event.channelId = tags.getOrEmpty("room-id");
+        if (event.channelId.isEmpty())
+        {
+            if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(chan.get()))
+            {
+                event.channelId = twitchChannel->roomId();
+            }
+        }
+        event.at = time;
+        event.source = QStringLiteral("live");
+        bool durationOk = false;
+        const auto duration =
+            tags.getOrEmpty("ban-duration").toInt(&durationOk);
+        if (durationOk && duration > 0)
+        {
+            event.kind = moderation_history::Kind::Timeout;
+            event.durationSeconds = duration;
+        }
+        else
+        {
+            event.kind = moderation_history::Kind::Ban;
+        }
+        moderation_history::record(std::move(event));
+    }
     // chat has been cleared by a moderator
     if (!message->tags().has("historical"))
     {
@@ -916,6 +948,7 @@ void IrcMessageHandler::handleUserNoticeMessage(Communi::IrcMessage *message,
         return;
     }
     parseUserNoticeMessageInto(message, *channel, channel);
+    activityfeed::addUserNotice(*message, *channel);
 }
 
 void IrcMessageHandler::parseUserNoticeMessageInto(Communi::IrcMessage *message,
@@ -1223,7 +1256,25 @@ void IrcMessageHandler::handleNoticeMessage(Communi::IrcNoticeMessage *message)
         }
     };
 
-    if (tags == "msg_slowmode")
+    if (tags == "timeout_success" || tags == "ban_success")
+    {
+        if (auto event = moderation_history::eventFromNotice(
+                tags, message->content(), channelName,
+                message->tags().getOrEmpty("room-id"),
+                calculateMessageTime(message)))
+        {
+            if (event->channelId.isEmpty())
+            {
+                if (auto *twitchChannel =
+                        dynamic_cast<TwitchChannel *>(channel.get()))
+                {
+                    event->channelId = twitchChannel->roomId();
+                }
+            }
+            moderation_history::record(std::move(*event));
+        }
+    }
+    else if (tags == "msg_slowmode")
     {
         // Notice received when the user sends a message too quickly during slow mode.
         // @msg-id=msg_slowmode :tmi.twitch.tv NOTICE #channel :This room is in slow mode and you are sending messages too quickly. You will be able to talk again in 10 seconds.
@@ -1254,7 +1305,8 @@ void IrcMessageHandler::handleJoinMessage(Communi::IrcMessage *message)
             : getApp()->getAccounts()->twitch.getCurrent()->getUserName();
     if (message->nick().compare(ownNick, Qt::CaseInsensitive) == 0)
     {
-        twitchChannel->addSystemMessage("joined channel");
+        twitchChannel->addSystemMessage("joined channel",
+                                        MessageFlag::ConnectionNotice);
         twitchChannel->joined.invoke();
     }
     else if (getSettings()->showJoins.getValue())
@@ -1347,8 +1399,8 @@ void IrcMessageHandler::addMessage(Communi::IrcMessage *message,
                 roomId = chan->roomId();
             }
 
-            if (!chan->markChannelPointRedemptionSeen(u"irc:" % roomId %
-                                                      u':' % messageId))
+            if (!chan->markChannelPointRedemptionSeen(u"irc:" % roomId % u':' %
+                                                      messageId))
             {
                 return;
             }

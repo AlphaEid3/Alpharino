@@ -4,14 +4,14 @@
 #include "common/Channel.hpp"
 #include "common/Common.hpp"
 #include "providers/irc/IrcConnection2.hpp"
-#include "util/RatelimitBucket.hpp"
 #include "util/CancellationToken.hpp"
-#include <QSet>
+#include "util/RatelimitBucket.hpp"
 
 #include <IrcMessage>
 #include <pajlada/signals/signal.hpp>
 #include <pajlada/signals/signalholder.hpp>
 #include <QHash>
+#include <QSet>
 #include <QTimer>
 #include <QVarLengthArray>
 
@@ -20,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <vector>
 
 namespace chatterino {
 
@@ -63,6 +64,13 @@ public:
     }
     virtual void reconnectAnonymousChannels() = 0;
 
+    /// Prefer joining this channel sooner when its JOIN is still queued.
+    /// Used so live channels connect before offline ones after startup.
+    virtual void prioritizeJoin(const QString &channelName)
+    {
+        (void)channelName;
+    }
+
     virtual void addFakeMessage(const QString &data) = 0;
 
     virtual void addGlobalSystemMessage(const QString &messageText) = 0;
@@ -85,13 +93,13 @@ public:
     virtual ChannelPtr getMentionsChannel() const = 0;
     virtual ChannelPtr getLiveChannel() const = 0;
     virtual ChannelPtr getAutomodChannel() const = 0;
+    virtual ChannelPtr getActivityChannel() const = 0;
 
     virtual QString getLastUserThatWhisperedMe() const = 0;
     virtual void setLastUserThatWhisperedMe(const QString &user) = 0;
 
     virtual void initEventAPIs(BttvLiveUpdates *bttvLiveUpdates,
                                SeventvEventAPI *seventvEventAPI) = 0;
-
 };
 
 class TwitchIrcServer final : public ITwitchIrcServer, public QObject
@@ -156,11 +164,14 @@ public:
     void reconnectChannel(const std::shared_ptr<TwitchChannel> &channel,
                           bool reconnectAnonymous = true) override;
     void reconnectAnonymousChannels() override;
+    void prioritizeJoin(const QString &channelName) override;
 
     void open(ConnectionType type);
 
 private:
     void forEachTwitchChannel(std::function<void(TwitchChannel &)> func);
+
+    void addGlobalConnectionNotice(const QString &messageText);
 
     Atomic<QString> lastUserThatWhisperedMe;
 
@@ -177,6 +188,7 @@ public:
     ChannelPtr getMentionsChannel() const override;
     ChannelPtr getLiveChannel() const override;
     ChannelPtr getAutomodChannel() const override;
+    ChannelPtr getActivityChannel() const override;
 
     QString getLastUserThatWhisperedMe() const override;
     void setLastUserThatWhisperedMe(const QString &user) override;
@@ -233,6 +245,14 @@ private:
     void retryUnconfirmedJoins(bool anonymous);
     void scheduleJoinRetry(bool anonymous);
     void clearJoinAttempts(bool anonymous);
+    void joinChannelsLiveFirst(std::vector<ChannelPtr> channels, bool anonymous,
+                               IrcConnection *connection);
+    /// Prefetch Helix live status for `channels`. When `joinAfter` is true,
+    /// JOINs are deferred until the response (or a short timeout). When false,
+    /// only updates live state and prioritizes already-queued JOINs.
+    void prefetchLiveStatusForJoins(const std::vector<ChannelPtr> &channels,
+                                    bool anonymous, IrcConnection *connection,
+                                    bool joinAfter);
     void cancelJoinAttempt(const QString &channelName, bool anonymous);
 
     struct PendingJoin {
@@ -276,4 +296,4 @@ private:
     std::chrono::steady_clock::time_point lastErrorTimeAmount_;
 };
 
-}
+}  // namespace chatterino

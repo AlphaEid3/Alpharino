@@ -14,6 +14,7 @@
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
+#include "providers/twitch/ActivityFeed.hpp"
 #include "providers/twitch/eventsub/Controller.hpp"
 #include "providers/twitch/eventsub/MessageBuilder.hpp"
 #include "providers/twitch/eventsub/MessageHandlers.hpp"
@@ -26,6 +27,7 @@
 #include "singletons/WindowManager.hpp"
 #include "util/Helpers.hpp"
 #include "util/PostToThread.hpp"
+#include "widgets/dialogs/UnbanRequestHelperDialog.hpp"
 
 #include <boost/json.hpp>
 #include <QDateTime>
@@ -156,11 +158,11 @@ void addOrReplaceDeleteAction(TwitchChannel *channel, MessagePtr message)
     }
 
     const auto messages = channel->getMessageSnapshot();
-    auto it = std::find_if(messages.rbegin(), messages.rend(),
-                           [&](const auto &m) {
-                               const auto existingID = deletedMessageID(m);
-                               return existingID && *existingID == *messageID;
-                           });
+    auto it =
+        std::find_if(messages.rbegin(), messages.rend(), [&](const auto &m) {
+            const auto existingID = deletedMessageID(m);
+            return existingID && *existingID == *messageID;
+        });
     if (it != messages.rend())
     {
         channel->replaceMessage(*it, message);
@@ -184,10 +186,51 @@ void Connection::onSessionWelcome(
     this->sessionID = QString::fromStdString(payload.id);
 }
 
+QString eventSubString(const boost::json::object &object, const char *key)
+{
+    const auto *value = object.if_contains(key);
+    if (value == nullptr || !value->is_string())
+    {
+        return {};
+    }
+    return QString::fromStdString(std::string(value->as_string()));
+}
+
+void postUnbanRequestCreate(const boost::json::value &jv)
+{
+    if (!jv.is_object())
+    {
+        return;
+    }
+    const auto *event = jv.as_object().if_contains("event");
+    if (event == nullptr || !event->is_object())
+    {
+        return;
+    }
+    const auto &object = event->as_object();
+    const auto broadcasterId = eventSubString(object, "broadcaster_user_id");
+    const auto userLogin = eventSubString(object, "user_login");
+    const auto userName = eventSubString(object, "user_name");
+    const auto requestId = eventSubString(object, "id");
+    runInGuiThread([broadcasterId, userLogin, userName, requestId] {
+        addUnbanRequestNotice(broadcasterId, userLogin, userName, requestId);
+    });
+}
+
 void Connection::onNotification(const lib::messages::Metadata &metadata,
                                 const boost::json::value &jv)
 {
-    (void)metadata;
+    const auto type = metadata.subscriptionType.value_or("");
+    if (type == "channel.unban_request.create")
+    {
+        postUnbanRequestCreate(jv);
+        return;
+    }
+    if (type == "channel.unban_request.resolve")
+    {
+        return;
+    }
+
     auto jsonString = boost::json::serialize(jv);
     qCDebug(LOG) << "on notification: " << jsonString.c_str();
 }
@@ -195,9 +238,8 @@ void Connection::onNotification(const lib::messages::Metadata &metadata,
 void Connection::onRevocation(const lib::messages::Metadata &,
                               const boost::json::value &jv)
 {
-    const auto *subscription = jv.is_object()
-                                   ? jv.as_object().if_contains("subscription")
-                                   : nullptr;
+    const auto *subscription =
+        jv.is_object() ? jv.as_object().if_contains("subscription") : nullptr;
     if (!subscription || !subscription->is_object())
     {
         return;
@@ -229,6 +271,42 @@ void Connection::onClose(std::unique_ptr<lib::Listener> self,
 
     app->getEventSub()->reconnectConnection(std::move(self), reconnectURL,
                                             this->subscriptions);
+}
+
+void Connection::onChannelFollow(
+    const lib::messages::Metadata &metadata,
+    const lib::payload::channel_follow::v2::Payload &payload)
+{
+    const auto &event = payload.event;
+    const auto room = event.broadcasterUserID.qt();
+    const auto request =
+        std::ranges::find_if(this->subscriptions, [&](const auto &sub) {
+            return sub.subscriptionType == "channel.follow" &&
+                   std::ranges::find(
+                       sub.conditions,
+                       std::pair{QStringLiteral("broadcaster_user_id"),
+                                 room}) != sub.conditions.end();
+        });
+    if (request == this->subscriptions.end())
+    {
+        return;
+    }
+    runInGuiThread([room, moderator = request->ownerTwitchUserID,
+                    messageID = QString::fromStdString(metadata.messageID),
+                    id = event.userID.qt(), login = event.userLogin.qt(),
+                    name = event.userName.qt(),
+                    time = chronoToQDateTime(event.followedAt)] {
+        if (!tryGetApp() || isAppAboutToQuit())
+        {
+            return;
+        }
+        auto channel = std::dynamic_pointer_cast<TwitchChannel>(
+            getApp()->getTwitch()->getChannelOrEmptyByID(room));
+        if (channel && channel->acceptActivityFollow(moderator, messageID))
+        {
+            activityfeed::addFollow(*channel, id, login, name, time);
+        }
+    });
 }
 
 void Connection::onChannelBan(
@@ -319,15 +397,13 @@ void Connection::onChannelModerate(
             if constexpr (std::is_same_v<Action, channel_moderate::Mod> ||
                           std::is_same_v<Action, channel_moderate::Unmod>)
             {
-
-
                 if (!payload.event.isFromSharedChat())
                 {
                     runInGuiThread([channelPtr, channel, now,
                                     login = action.userLogin.qt()] {
                         channel->setKnownModeratorStatus(
-                            login, std::is_same_v<Action, channel_moderate::Mod>,
-                            now);
+                            login,
+                            std::is_same_v<Action, channel_moderate::Mod>, now);
                     });
                 }
             }
@@ -361,8 +437,8 @@ void Connection::onChannelModerate(
                 auto msg = builder.release();
                 if constexpr (std::is_same_v<Action, channel_moderate::Mod>)
                 {
-                    const auto key = roleEventKey(payload.event,
-                                                  action.userLogin);
+                    const auto key =
+                        roleEventKey(payload.event, action.userLogin);
                     runInGuiThread([channelPtr, msg, key] {
                         auto *roleChannel =
                             dynamic_cast<TwitchChannel *>(channelPtr.get());
@@ -376,10 +452,10 @@ void Connection::onChannelModerate(
                     });
                 }
                 else if constexpr (std::is_same_v<Action,
-                                                   channel_moderate::Unvip>)
+                                                  channel_moderate::Unvip>)
                 {
-                    const auto key = roleEventKey(payload.event,
-                                                  action.userLogin);
+                    const auto key =
+                        roleEventKey(payload.event, action.userLogin);
                     runInGuiThread([channelPtr, msg, key] {
                         QTimer::singleShot(1500, [channelPtr, msg, key] {
                             if (hasRecentRoleMod(key))
@@ -388,8 +464,7 @@ void Connection::onChannelModerate(
                             }
 
                             auto *delayedChannel =
-                                dynamic_cast<TwitchChannel *>(
-                                    channelPtr.get());
+                                dynamic_cast<TwitchChannel *>(channelPtr.get());
                             if (delayedChannel == nullptr ||
                                 delayedChannel->isEmpty())
                             {
@@ -404,8 +479,8 @@ void Connection::onChannelModerate(
                 else
                 {
                     runInGuiThread([channelPtr, msg] {
-                        auto *moderateChannel = dynamic_cast<TwitchChannel *>(
-                            channelPtr.get());
+                        auto *moderateChannel =
+                            dynamic_cast<TwitchChannel *>(channelPtr.get());
                         if (moderateChannel == nullptr ||
                             moderateChannel->isEmpty())
                         {
@@ -451,16 +526,25 @@ void Connection::onAutomodMessageHold(
         return;
     }
 
+    auto time = chronoToQDateTime(metadata.messageTimestamp);
     auto data = makeAutoModReviewHoldData(
-        QString::fromStdString(metadata.messageID),
-        chronoToQDateTime(metadata.messageTimestamp), payload.event);
-    runInGuiThread(
-        [channel = std::move(channel), data = std::move(data)]() mutable {
-            if (auto *review = getApp()->getAutoModReview())
-            {
-                review->ingestHold(std::move(data), channel);
-            }
-        });
+        QString::fromStdString(metadata.messageID), time, payload.event);
+    // The hold event is move-only, so build the stock messages here.
+    auto header =
+        makeAutomodHoldMessageHeader(channel.get(), time, payload.event);
+    auto body = makeAutomodHoldMessageBody(channel.get(), time, payload.event);
+    runInGuiThread([channel = std::move(channel), data = std::move(data),
+                    header, body]() mutable {
+        if (auto *review = getApp()->getAutoModReview())
+        {
+            review->ingestHold(std::move(data), channel);
+            return;
+        }
+
+        // Tests and a missing review controller still show the stock hold.
+        channel->addMessage(header, MessageContext::Original);
+        channel->addMessage(body, MessageContext::Original);
+    });
 }
 void Connection::onAutomodMessageUpdate(
     const lib::messages::Metadata &metadata,
@@ -516,8 +600,6 @@ void Connection::onChannelSuspiciousUserMessage(
                     body] {
         if (status == lib::suspicious_users::Status::ActiveMonitoring)
         {
-
-
             if (!messageID.isEmpty())
             {
                 channel->markMonitoredMessage(messageID, header->messageText);
@@ -616,11 +698,11 @@ bool Connection::isSubscribedTo(const SubscriptionRequest &request) const
 void Connection::markRequestSubscribed(const SubscriptionRequest &request)
 {
     assert((this->twitchUserID.isEmpty() ||
-            this->twitchUserID == request.ownerTwitchUserID) &&
+            this->twitchUserID == request.sessionKey()) &&
            "A subscription was made when another user's subscriptions were "
            "still active");
 
-    this->twitchUserID = request.ownerTwitchUserID;
+    this->twitchUserID = request.sessionKey();
 
     this->subscriptions.emplace(request);
 }
@@ -628,13 +710,6 @@ void Connection::markRequestSubscribed(const SubscriptionRequest &request)
 void Connection::markRequestUnsubscribed(const SubscriptionRequest &request)
 {
     this->subscriptions.erase(request);
-
-    if (this->subscriptions.empty())
-    {
-        // TODO: Verify that it's fine for us to reuse a connection for another
-        // user after all old subscriptions are gone
-        this->twitchUserID.clear();
-    }
 }
 
 bool Connection::canHandleSubscriptionFrom(
