@@ -5,6 +5,7 @@
 #include "mocks/EmptyApplication.hpp"
 #include "mocks/TwitchUsers.hpp"
 #include "providers/bttv/BttvLiveUpdates.hpp"
+#include "providers/twitch/PubSubManager.hpp"
 #include "singletons/Fonts.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
@@ -63,6 +64,11 @@ public:
         return &this->twitchUsers;
     }
 
+    PubSub *getTwitchPubSub() override
+    {
+        return &this->basePubSub;
+    }
+
     BttvLiveUpdates *getBttvLiveUpdates() override
     {
         return nullptr;
@@ -80,6 +86,8 @@ public:
     Theme theme;
     Fonts fonts;
     TwitchUsers twitchUsers;
+    /// Never connects, TwitchChannel only needs its signals
+    PubSub basePubSub{"wss://127.0.0.1:9050"};
 };
 
 }  // namespace chatterino::mock

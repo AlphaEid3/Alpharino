@@ -29,6 +29,7 @@
 #include <QWheelEvent>
 #include <QWidget>
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <unordered_map>
@@ -120,6 +121,11 @@ public:
                          size_t messagesLimit = 1000);
 
     ~ChannelView() override;
+
+    /// Drops all but the newest @a keep messages if this view has been hidden
+    /// for at least @a hiddenFor and wasn't left scrolled up.
+    /// Returns false if the view is still in use and kept everything.
+    bool trimHiddenHistory(size_t keep, std::chrono::seconds hiddenFor);
 
     void queueUpdate();
     void queueUpdate(const QRect &area);
@@ -482,6 +488,10 @@ private:
 
     bool pausable_ = false;
     QTimer pauseTimer_;
+    // Where the cursor was at the last hover pause. Windows sends mouse-move
+    // events without real movement (tooltips appearing, content changing
+    // under a still cursor), which must not pause a fast chat.
+    std::optional<QPoint> lastHoverPausePos_;
     std::unordered_map<PauseReason, std::optional<SteadyClock::time_point>>
         pauses_;
     std::optional<SteadyClock::time_point> pauseEnd_;
@@ -599,6 +609,8 @@ private:
     LimitedQueue<MessageLayoutPtr> messages_;
 
     bool messageLayoutsMaterialized_ = true;
+    std::chrono::steady_clock::time_point hiddenSince_ =
+        std::chrono::steady_clock::now();
 
     bool newestFirstAutoModOrder_ = false;
 

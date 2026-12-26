@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -136,6 +137,29 @@ public:
         std::unique_lock lock(this->mutex_);
 
         this->buffer_.clear();
+    }
+
+    /**
+     * @brief Drop the oldest items so at most @a keep remain
+     *
+     * @param keep the number of items to keep at the end of the queue
+     * @return the removed items, oldest first
+     */
+    std::vector<T> trimFront(size_t keep)
+    {
+        std::unique_lock lock(this->mutex_);
+
+        if (this->buffer_.size() <= keep)
+        {
+            return {};
+        }
+
+        const auto last = this->buffer_.begin() +
+                          static_cast<ptrdiff_t>(this->buffer_.size() - keep);
+        std::vector<T> removed(std::make_move_iterator(this->buffer_.begin()),
+                               std::make_move_iterator(last));
+        this->buffer_.erase_begin(this->buffer_.size() - keep);
+        return removed;
     }
 
     void releaseStorage()

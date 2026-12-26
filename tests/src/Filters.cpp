@@ -370,6 +370,10 @@ TEST_F(FiltersF, TypingContextChecks)
     ContextMap expected{
         {"author.badges", QStringList{"broadcaster", "subscriber", "partner"}},
         {"author.color", QColor(0xCC44FF)},
+        {"bits.amount", 0},
+        {"flags.announcement", false},
+        {"flags.emote_only", true},
+        {"flags.moderation_action", false},
         {"author.external_badges", QStringList{}},
         {"author.name", u"pajlada"_s},
         {"author.no_color", false},

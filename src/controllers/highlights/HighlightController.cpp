@@ -39,21 +39,34 @@ constexpr std::size_t MAX_EXACT_HIGHLIGHT_MARKERS_PER_MESSAGE = 256;
 bool isMatchInsideDomain(const QRegularExpressionMatch &match,
                          const QString &message, const QString &domain)
 {
-    auto host = domain.trimmed().toLower();
-    host.remove(QRegularExpression(R"(^https?://)"));
-    host =
-        host.section('/', 0, 0).section('?', 0, 0).section('#', 0, 0).section(
-            ':', 0, 0);
+    // The domain rarely changes, so keep its compiled pattern instead of
+    // building two regexes for every highlight match.
+    thread_local QString cachedDomain;
+    thread_local QRegularExpression cachedRegex;
+    thread_local bool cachedEmpty = true;
+    if (domain != cachedDomain || cachedRegex.pattern().isEmpty())
+    {
+        static const QRegularExpression scheme(R"(^https?://)");
+        auto host = domain.trimmed().toLower();
+        host.remove(scheme);
+        host = host.section('/', 0, 0)
+                   .section('?', 0, 0)
+                   .section('#', 0, 0)
+                   .section(':', 0, 0);
+        cachedDomain = domain;
+        cachedEmpty = host.isEmpty();
+        cachedRegex = QRegularExpression(
+            QStringLiteral(
+                R"((?i)(?<![A-Z0-9.-])(?:[A-Z0-9-]+\.)*%1(?![A-Z0-9.-]))")
+                .arg(QRegularExpression::escape(host)));
+    }
 
-    if (host.isEmpty())
+    if (cachedEmpty)
     {
         return false;
     }
 
-    const auto domainRegex = QRegularExpression(
-        QStringLiteral(
-            R"((?i)(?<![A-Z0-9.-])(?:[A-Z0-9-]+\.)*%1(?![A-Z0-9.-]))")
-            .arg(QRegularExpression::escape(host)));
+    const auto &domainRegex = cachedRegex;
 
     auto it = domainRegex.globalMatch(message);
     while (it.hasNext())

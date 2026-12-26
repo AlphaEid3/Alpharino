@@ -15,6 +15,7 @@
 #include <QTimer>
 #include <QVarLengthArray>
 
+#include <array>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -203,6 +204,7 @@ protected:
 
     void privateMessageReceived(Communi::IrcPrivateMessage *message,
                                 bool anonymous = false);
+    void mirrorPrivateMessageReceived(Communi::IrcPrivateMessage *message);
     void readConnectionMessageReceived(Communi::IrcMessage *message,
                                        bool anonymous = false);
     void writeConnectionMessageReceived(Communi::IrcMessage *message);
@@ -222,6 +224,14 @@ private:
     QVarLengthArray<ChannelPtr, 2> readChannels(bool anonymous,
                                                 const QString &name = {});
     void handleReadMessage(Communi::IrcMessage *message, bool anonymous);
+    void dispatchPrivateMessage(Communi::IrcPrivateMessage *message,
+                                const QString &channelName, bool anonymous);
+    /// True the first time a message id is seen across the read and mirror
+    /// connections, false for the later copy.
+    bool claimMessageId(const QString &id);
+    bool mirrorActive() const;
+    void mirrorJoin(const QString &channelName);
+    void mirrorPart(const QString &channelName);
     void handleReadBlock(Communi::IrcMessage *message);
     void clearAnonymousFallbacks();
     void partUnusedAnonymousChannel(const QString &name);
@@ -268,6 +278,19 @@ private:
     QObjectPtr<IrcConnection> writeConnection_ = nullptr;
     QObjectPtr<IrcConnection> readConnection_ = nullptr;
     QObjectPtr<IrcConnection> anonymousReadConnection_ = nullptr;
+    /// Extra anonymous connections that carry the same chats as the read
+    /// connection. The first copy of a message to arrive is the one shown.
+    struct Mirror {
+        QObjectPtr<IrcConnection> connection;
+        QObjectPtr<RatelimitBucket> joinBucket;
+    };
+    std::array<Mirror, 2> mirrors_;
+    bool mirrorEnabled_ = false;
+    QSet<QString> seenMessageIds_;
+    QSet<QString> previousSeenMessageIds_;
+    std::chrono::steady_clock::time_point seenMessageIdsRotatedAt_;
+    int readWins_ = 0;
+    int mirrorWins_ = 0;
     const TwitchReadConnectionMode readConnectionMode_;
     QHash<QString, IrcConnection *> anonymousReadAssignments_;
     QHash<IrcConnection *, RatelimitBucket *> anonymousJoinBuckets_;

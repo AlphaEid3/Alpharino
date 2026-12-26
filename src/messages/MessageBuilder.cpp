@@ -40,6 +40,7 @@
 #include "providers/pronouns/Pronouns.hpp"
 #include "providers/repetitions/RepeatedMessageDetector.hpp"
 #include "providers/seventv/SeventvBadges.hpp"
+#include "providers/seventv/SeventvCosmeticPrefetch.hpp"
 #include "providers/seventv/SeventvEmotes.hpp"
 #include "providers/seventv/SeventvPersonalEmotes.hpp"
 #include "providers/twitch/api/Helix.hpp"
@@ -427,7 +428,8 @@ bool shouldSuppressHighlightAlert(const Channel *channel)
         return true;
     }
 
-    if (getApp()->getWindows()->shouldSuppressTabGroupAlerts(channel))
+    if (auto *windows = getApp()->getWindows();
+        windows && windows->shouldSuppressTabGroupAlerts(channel))
     {
         return true;
     }
@@ -1470,7 +1472,10 @@ void MessageBuilder::triggerHighlights(const Channel *channel,
 
     if (alert.playSound)
     {
-        getApp()->getWindows()->notifyTrayHighlight(channel, message, true);
+        if (auto *windows = getApp()->getWindows())
+        {
+            windows->notifyTrayHighlight(channel, message, true);
+        }
     }
 }
 
@@ -3985,6 +3990,10 @@ void MessageBuilder::appendBadgeHQBadges(const QString &userID)
 
 void MessageBuilder::appendSeventvBadges(const QString &userID)
 {
+    // Puts a returning chatter's cached paint and badge in place before this
+    // message is laid out, and queues a lookup for anyone not known yet.
+    SeventvCosmeticPrefetch::instance().noteChatter(userID,
+                                                    this->message().loginName);
     if (auto badge = getApp()->getSeventvBadges()->getBadge({userID}))
     {
         this->emplace<BadgeElement>(*badge, MessageElementFlag::BadgeSevenTV);

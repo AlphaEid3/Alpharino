@@ -248,6 +248,20 @@ SeventvPaintLoadStatus SeventvPaints::getPaintLoadStatus(
 
 QString SeventvPaints::normalizePaintID(QString paintID)
 {
+    // Fast path for a plain id, the common case on lookups.
+    if ((paintID.size() == 24 || paintID.size() == 26) &&
+        std::ranges::all_of(paintID, [](QChar c) {
+            return c.isLetterOrNumber() && c.unicode() < 128;
+        }))
+    {
+        const bool legacy =
+            paintID.size() == 24 && std::ranges::all_of(paintID, [](QChar c) {
+                return c.isDigit() ||
+                       (c.toLower() >= u'a' && c.toLower() <= u'f');
+            });
+        return legacy ? paintID.toLower() : paintID.toUpper();
+    }
+
     paintID = paintID.trimmed();
     const QUrl url(paintID);
     if (url.isValid() && !url.scheme().isEmpty())
@@ -265,8 +279,8 @@ QString SeventvPaints::normalizePaintID(QString paintID)
         {
             paintID = paintID.sliced(slash + 1);
         }
-        if (const auto suffix = paintID.indexOf(QRegularExpression("[?#]"));
-            suffix >= 0)
+        static const QRegularExpression querySuffix(QStringLiteral("[?#]"));
+        if (const auto suffix = paintID.indexOf(querySuffix); suffix >= 0)
         {
             paintID.truncate(suffix);
         }

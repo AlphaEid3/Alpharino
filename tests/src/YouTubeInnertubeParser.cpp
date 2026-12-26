@@ -20,9 +20,9 @@ QJsonObject giftAction(const QJsonValue &text)
          QJsonObject{
              {"sources",
               QJsonArray{
-                  QJsonObject{{"url", "//example.com/hat.png=w480"},
+                  QJsonObject{{"url", "//yt3.ggpht.com/hat.png=w480"},
                               {"width", 480}},
-                  QJsonObject{{"url", "//example.com/hat.png=w640"},
+                  QJsonObject{{"url", "//yt3.ggpht.com/hat.png=w640"},
                               {"width", 640}},
               }},
          }},
@@ -62,7 +62,7 @@ TEST(YouTubeInnertubeParser, JewelsGift)
     EXPECT_EQ(message.kind, YouTubeMessageKind::Gift);
     EXPECT_EQ(message.id, "gift-1");
     EXPECT_EQ(message.eventText, "sent Party hat");
-    EXPECT_EQ(message.giftImageUrl, "https://example.com/hat.png=w640");
+    EXPECT_EQ(message.giftImageUrl, "https://yt3.ggpht.com/hat.png=w640");
     EXPECT_TRUE(message.author.channelId.isEmpty());
     EXPECT_FALSE(message.author.displayName.isEmpty());
 }

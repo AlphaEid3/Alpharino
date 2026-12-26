@@ -138,6 +138,10 @@ public:
 
     void mergeFrom(std::span<std::span<const MessagePtr>> sources);
 
+    /// Drops the oldest messages so at most @a keep remain. Views showing this
+    /// channel aren't told, so only use this while none of them is on screen.
+    void trimToLatest(size_t keep);
+
     /// Removes all messages from this channel and invokes #messagesCleared
     void clearMessages();
 

@@ -6591,15 +6591,20 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
         return;
     }
 
-    /// Pause on hover
+    /// Pause on hover, only when the cursor really moved.
+    const auto globalPos = event->globalPosition().toPoint();
+    const bool cursorMoved =
+        !this->lastHoverPausePos_ || *this->lastHoverPausePos_ != globalPos;
     if (float pauseTime = getSettings()->pauseOnHoverDuration;
-        pauseTime > 0.001F)
+        cursorMoved && pauseTime > 0.001F)
     {
+        this->lastHoverPausePos_ = globalPos;
         this->pause(PauseReason::Mouse,
                     static_cast<uint32_t>(pauseTime * 1000.F));
     }
-    else if (pauseTime < -0.5F)
+    else if (cursorMoved && pauseTime < -0.5F)
     {
+        this->lastHoverPausePos_ = globalPos;
         this->pause(PauseReason::Mouse);
     }
 
@@ -8298,7 +8303,22 @@ void ChannelView::hideEvent(QHideEvent * /*event*/)
     this->releaseTooltip();
     this->clearMessageCaches();
     this->releaseHiddenMessageLayouts();
+    this->hiddenSince_ = std::chrono::steady_clock::now();
     this->layoutQueued_ = true;
+}
+
+bool ChannelView::trimHiddenHistory(size_t keep, std::chrono::seconds hiddenFor)
+{
+    // Views that are still laid out are on screen, paused or have a selection.
+    if (this->channel_ == nullptr || this->messageLayoutsMaterialized_ ||
+        this->isVisible() || !this->virtualizedAtBottom_ ||
+        std::chrono::steady_clock::now() - this->hiddenSince_ < hiddenFor)
+    {
+        return false;
+    }
+
+    this->channel_->trimToLatest(keep);
+    return true;
 }
 
 void ChannelView::showYouTubeUserPopup(const MessagePtr &message,

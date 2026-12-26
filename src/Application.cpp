@@ -65,6 +65,7 @@
 #include "providers/moltorino/MoltorinoUpdater.hpp"
 #include "providers/repetitions/RepeatedMessageDetector.hpp"
 #include "providers/seventv/SeventvBadges.hpp"
+#include "providers/seventv/SeventvCosmeticPrefetch.hpp"
 #include "providers/seventv/SeventvEventAPI.hpp"
 #include "providers/seventv/SeventvPaints.hpp"
 #include "providers/seventv/SeventvPersonalEmotes.hpp"
@@ -323,6 +324,7 @@ void Application::initialize(Settings &settings, const Modes &modes,
 
     this->twitch->initEventAPIs(this->bttvLiveUpdates.get(),
                                 this->seventvEventAPI.get());
+    SeventvCosmeticPrefetch::instance().start();
 
     this->streamerMode->start();
 
@@ -887,6 +889,7 @@ void Application::aboutToQuit()
 
     this->hotkeys->save();
     this->windows->save();
+    SeventvCosmeticPrefetch::instance().saveNow();
 
     getMoltorinoUpdater()->prepareForApplicationQuit();
 

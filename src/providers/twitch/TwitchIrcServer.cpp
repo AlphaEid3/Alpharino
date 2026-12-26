@@ -270,6 +270,7 @@ TwitchIrcServer::TwitchIrcServer()
         }
         this->readConnection_->sendRaw("JOIN #" + message);
         this->sentJoin(message, false);
+        this->mirrorJoin(message);
     };
     this->joinBucket_.reset(new RatelimitBucket(
         JOIN_RATELIMIT_BUDGET, JOIN_RATELIMIT_COOLDOWN, actuallyJoin, this));
@@ -338,6 +339,48 @@ TwitchIrcServer::TwitchIrcServer()
 
     this->anonymousReadConnection_.reset(new IrcConnection);
     this->configureAnonymousConnection(this->anonymousReadConnection_.get());
+
+    // Extra anonymous connections that carry the same chats as the read
+    // connection. Twitch delivers each connection's chat with its own random
+    // hiccups, so showing whichever copy of a message lands first keeps fast
+    // chats moving when one connection stalls. Only chat messages are taken
+    // from them; everything else stays on the read connection.
+    for (auto &mirror : this->mirrors_)
+    {
+        mirror.connection.reset(new IrcConnection);
+        auto *connection = mirror.connection.get();
+        connection->moveToThread(QCoreApplication::instance()->thread());
+        mirror.joinBucket.reset(new RatelimitBucket(
+            JOIN_RATELIMIT_BUDGET, JOIN_RATELIMIT_COOLDOWN,
+            [this, connection](const QString &name) {
+                if (this->mirrorActive() && connection->isConnected() &&
+                    !this->readChannels(false, name).empty())
+                {
+                    connection->sendRaw("JOIN #" + name);
+                }
+            },
+            this));
+        QObject::connect(connection,
+                         &Communi::IrcConnection::privateMessageReceived, this,
+                         [this](auto *message) {
+                             this->mirrorPrivateMessageReceived(message);
+                         });
+        QObject::connect(
+            connection, &Communi::IrcConnection::connected, this,
+            [this, bucket = mirror.joinBucket.get()] {
+                for (const auto &channel : this->readChannels(false))
+                {
+                    bucket->send(channel->getName());
+                }
+            });
+        this->signalHolder.managedConnect(connection->connectionLost,
+                                          [this, connection](bool) {
+                                              if (this->mirrorActive())
+                                              {
+                                                  connection->smartReconnect();
+                                              }
+                                          });
+    }
 
     getSettings()->connectAnonymouslyWhenBanned.connect(
         [this](bool enabled) {
@@ -687,6 +730,7 @@ void TwitchIrcServer::handleReadBlock(Communi::IrcMessage *message)
     channel->setAnonymousFallback(true);
     this->cancelJoinAttempt(name, false);
     this->readConnection_->sendRaw("PART #" + name);
+    this->mirrorPart(name);
     channel->showAnonymousReadOnlyMessage();
     this->ensureAnonymousReadConnection();
     auto *connection = this->anonymousConnectionFor(name);
@@ -748,6 +792,115 @@ void TwitchIrcServer::privateMessageReceived(
     {
         this->confirmJoin(channelName, anonymous, true);
     }
+    if (!anonymous && this->mirrorActive())
+    {
+        const auto id = message->tags().getOrEmpty("id");
+        if (!id.isEmpty() && !this->claimMessageId(id))
+        {
+            // A mirror connection already showed this one.
+            ++this->mirrorWins_;
+            return;
+        }
+        ++this->readWins_;
+    }
+    this->dispatchPrivateMessage(message, channelName, anonymous);
+}
+
+void TwitchIrcServer::mirrorPrivateMessageReceived(
+    Communi::IrcPrivateMessage *message)
+{
+    QString channelName;
+    if (!this->mirrorActive() ||
+        !trimChannelName(message->target(), channelName))
+    {
+        return;
+    }
+    // Your own messages are handled by the read connection only.
+    const auto account = getApp()->getAccounts()->twitch.getCurrent();
+    if (account && !account->isAnon() &&
+        message->nick().compare(account->getUserName(), Qt::CaseInsensitive) ==
+            0)
+    {
+        return;
+    }
+    const auto id = message->tags().getOrEmpty("id");
+    if (id.isEmpty() || !this->claimMessageId(id))
+    {
+        return;
+    }
+    this->dispatchPrivateMessage(message, channelName, false);
+}
+
+bool TwitchIrcServer::claimMessageId(const QString &id)
+{
+    // Two generations, rotated every minute: a copy arriving on the other
+    // connection is always matched within that window, and memory stays
+    // bounded to roughly two minutes of chat.
+    const auto now = std::chrono::steady_clock::now();
+    if (now - this->seenMessageIdsRotatedAt_ > std::chrono::minutes(1))
+    {
+        if (this->readWins_ + this->mirrorWins_ > 0)
+        {
+            qCDebug(chatterinoIrc).nospace()
+                << "Mirror read: " << this->mirrorWins_
+                << " messages arrived first on a mirror, " << this->readWins_
+                << " on the read connection";
+        }
+        this->readWins_ = 0;
+        this->mirrorWins_ = 0;
+        this->previousSeenMessageIds_ = std::move(this->seenMessageIds_);
+        this->seenMessageIds_ = {};
+        this->seenMessageIdsRotatedAt_ = now;
+    }
+    if (this->previousSeenMessageIds_.contains(id))
+    {
+        return false;
+    }
+    const auto before = this->seenMessageIds_.size();
+    this->seenMessageIds_.insert(id);
+    return this->seenMessageIds_.size() != before;
+}
+
+bool TwitchIrcServer::mirrorActive() const
+{
+    return this->mirrorEnabled_ &&
+           this->readConnectionMode_ == TwitchReadConnectionMode::Authenticated;
+}
+
+void TwitchIrcServer::mirrorJoin(const QString &channelName)
+{
+    if (!this->mirrorActive() || channelName.startsWith('/'))
+    {
+        return;
+    }
+    for (const auto &mirror : this->mirrors_)
+    {
+        if (mirror.connection->isConnected())
+        {
+            mirror.joinBucket->send(channelName);
+        }
+    }
+}
+
+void TwitchIrcServer::mirrorPart(const QString &channelName)
+{
+    if (!this->mirrorActive() || channelName.startsWith('/'))
+    {
+        return;
+    }
+    for (const auto &mirror : this->mirrors_)
+    {
+        if (mirror.connection->isConnected())
+        {
+            mirror.connection->sendRaw("PART #" + channelName);
+        }
+    }
+}
+
+void TwitchIrcServer::dispatchPrivateMessage(
+    Communi::IrcPrivateMessage *message, const QString &channelName,
+    bool anonymous)
+{
     for (const auto &chan : this->readChannels(anonymous, channelName))
     {
         ScopedAnonymousTwitchLookup lookup(anonymous, chan);
@@ -2275,6 +2428,15 @@ void TwitchIrcServer::connect()
     {
         this->initializeConnection(this->readConnection_.get(),
                                    ConnectionType::Read);
+        this->mirrorEnabled_ = getSettings()->twitchMirrorReadConnection;
+        if (this->mirrorEnabled_)
+        {
+            for (const auto &mirror : this->mirrors_)
+            {
+                this->initializeConnection(mirror.connection.get(),
+                                           ConnectionType::AnonymousRead);
+            }
+        }
     }
     else
     {
@@ -2291,6 +2453,10 @@ void TwitchIrcServer::disconnect()
 
     this->readConnection_->close();
     this->writeConnection_->close();
+    for (const auto &mirror : this->mirrors_)
+    {
+        mirror.connection->close();
+    }
     if (this->readConnectionMode_ != TwitchReadConnectionMode::Authenticated)
     {
         this->clearJoinAttempts(true);
@@ -2362,6 +2528,7 @@ ChannelPtr TwitchIrcServer::getOrAddChannel(const QString &dirtyChannelName)
                     this->readConnection_->sendRaw("PART #" + channelName);
                 }
             }
+            this->mirrorPart(channelName);
         });
 
     lock.unlock();

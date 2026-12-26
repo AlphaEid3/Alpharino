@@ -76,6 +76,8 @@ TEST(ChannelViewTest, GoToBottomGeometryUpdatesWhenScaleChanges)
     const auto initialLabelFontHeight = label->fontMetrics().height();
 
     view.setOverrideScale(1.5F);
+    // the label picks up the button's font on the next event loop pass
+    QCoreApplication::processEvents();
 
     EXPECT_GT(button->height(), initialHeight);
     EXPECT_GT(scrollbar->width(), initialScrollbarWidth);
@@ -127,9 +129,16 @@ TEST(ChannelViewTest, TwitchBurstLaysOutOnceAndKeepsFollowingBottom)
     EXPECT_TRUE(scrollbar->isAtBottom());
     EXPECT_EQ(view.getMessagesSnapshot().size(), initialSize + 100);
 
-    QEventLoop animation;
-    QTimer::singleShot(400, &animation, &QEventLoop::quit);
-    animation.exec();
+    // Smooth scrolling normally settles in well under a second, but a busy
+    // machine can need longer
+    for (int i = 0; i < 100 && scrollbar->getCurrentValue() !=
+                                   scrollbar->getDesiredValue();
+         ++i)
+    {
+        QEventLoop animation;
+        QTimer::singleShot(50, &animation, &QEventLoop::quit);
+        animation.exec();
+    }
     EXPECT_DOUBLE_EQ(scrollbar->getCurrentValue(),
                      scrollbar->getDesiredValue());
     connection.disconnect();

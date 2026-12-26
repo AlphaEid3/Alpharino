@@ -10,7 +10,6 @@
 #include "common/network/NetworkResult.hpp"
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/chat/ChatAutomationController.hpp"
-#include "controllers/chat/EmoteUsageStats.hpp"
 #include "controllers/commands/builtin/Misc.hpp"
 #include "controllers/commands/CommandContext.hpp"
 #include "controllers/commands/CommandController.hpp"
@@ -936,7 +935,6 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     if (const auto channel = this->split_->getChannel();
         channel && channel->isTwitchChannel())
     {
-        addEmoteStatsMenu(*menu, channel->getName());
         auto *sendAs = menu->addMenu(QStringLiteral("Send messages as"));
         this->split_->populateSendAccountMenu(sendAs);
         auto *shared = menu->addMenu(QStringLiteral("Shared chat sources"));
@@ -1013,7 +1011,22 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
                     })
                 ->setVisible(twitchChannel->isLive());
         }
+    }
 
+    menu->addAction(
+        "Followed channels",
+        h->getDisplaySequence(HotkeyCategory::Window, "openFollowedChannels"),
+        this, [this] {
+            auto *window = dynamic_cast<Window *>(this->window());
+            if (window != nullptr)
+            {
+                window->showFollowedChannels();
+            }
+        });
+    menu->addSeparator();
+
+    if (twitchChannel)
+    {
         if (this->split_->getIndirectChannel().getType() ==
             Channel::Type::TwitchWatching)
         {

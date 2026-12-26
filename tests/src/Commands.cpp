@@ -7,6 +7,7 @@
 #include "controllers/commands/CommandContext.hpp"
 #include "controllers/commands/CommandController.hpp"
 #include "controllers/commands/common/ChannelAction.hpp"
+#include "controllers/twitch/LiveController.hpp"
 #include "mocks/BaseApplication.hpp"
 #include "mocks/EmoteController.hpp"
 #include "mocks/Helix.hpp"
@@ -30,9 +31,18 @@
 using namespace chatterino;
 
 using ::testing::_;
+using ::testing::AnyNumber;
 using ::testing::StrictMock;
 
 namespace {
+
+class EmptyLiveController : public ITwitchLiveController
+{
+public:
+    void add(const std::shared_ptr<TwitchChannel> & /*newChannel*/) override
+    {
+    }
+};
 
 class MockApplication : public mock::BaseApplication
 {
@@ -75,6 +85,11 @@ public:
         return &this->chatLogger;
     }
 
+    ITwitchLiveController *getTwitchLiveController() override
+    {
+        return &this->liveController;
+    }
+
     PubSub *getTwitchPubSub() override
     {
         return &this->pubSub;
@@ -87,6 +102,7 @@ public:
     mock::MockTwitchIrcServer twitch;
     mock::EmoteController emotes;
     PubSub pubSub;
+    EmptyLiveController liveController;
 };
 
 }  // namespace
@@ -899,6 +915,8 @@ TEST(Commands, E2E)
 
     EXPECT_CALL(mockHelix, update).Times(1);
     EXPECT_CALL(mockHelix, loadBlocks).Times(1);
+    EXPECT_CALL(mockHelix, getSharedChatSession).Times(AnyNumber());
+    EXPECT_CALL(mockHelix, getChannelBadges).Times(AnyNumber());
 
     auto account = std::make_shared<TwitchAccount>(
         testaccount420["login"].toString(), "token", "oauthclient",

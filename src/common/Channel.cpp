@@ -5,8 +5,6 @@
 #include "common/Channel.hpp"
 
 #include "Application.hpp"
-#include "controllers/chat/ChatPace.hpp"
-#include "controllers/chat/EmoteUsageStats.hpp"
 #include "controllers/chat/HotChat.hpp"
 #include "messages/Emote.hpp"
 #include "messages/Message.hpp"
@@ -172,12 +170,10 @@ void Channel::addMessage(MessagePtr message, MessageContext context,
 
         if (this->isTwitchChannel())
         {
-            ChatPace::instance().note(this->name_);
             if (!message->flags.has(MessageFlag::System))
             {
                 noteTwitchIdentity(message->userID, message->loginName,
                                    message->displayName);
-                EmoteUsageStats::instance().observeMessage(*this, *message);
                 HotChat::instance().note(this->name_);
             }
         }
@@ -453,6 +449,14 @@ void Channel::mergeFrom(const std::span<std::span<const MessagePtr>> sources)
         }
         return max;
     });
+}
+
+void Channel::trimToLatest(size_t keep)
+{
+    for (const auto &message : this->messages_.trimFront(keep))
+    {
+        this->messageRemovedFromStart(message);
+    }
 }
 
 void Channel::clearMessages()

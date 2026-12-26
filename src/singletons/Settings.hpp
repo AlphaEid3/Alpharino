@@ -557,12 +557,6 @@ public:
     FloatSetting pauseOnHoverDuration = {"/behaviour/pauseOnHoverDuration", 0};
     EnumSetting<Qt::KeyboardModifier> pauseChatModifier = {
         "/behaviour/pauseChatModifier", Qt::KeyboardModifier::NoModifier};
-    BoolSetting timeMessagesBeforeChatPauses = {
-        "/behaviour/timeMessagesBeforeChatPauses", false};
-    IntSetting timeMessagesBeforeChatPausesTimeout = {
-        "/behaviour/timeMessagesBeforeChatPausesTimeout", 3};
-    IntSetting timeMessagesBeforeChatPausesRate = {
-        "/behaviour/timeMessagesBeforeChatPausesRate", 5};
     BoolSetting autorun = {"/behaviour/autorun", false};
     BoolSetting mentionUsersWithComma = {"/behaviour/mentionUsersWithComma",
                                          true};
@@ -949,6 +943,11 @@ public:
         "/misc/scrollback/splitLimit",
         1000,
     };
+    /// How many messages tabs that haven't been looked at for a while keep
+    IntSetting scrollbackHiddenLimit = {
+        "/misc/alpharino/scrollbackHiddenLimit",
+        1000,
+    };
     IntSetting scrollbackUsercardLimit = {
         "/misc/scrollback/usercardLimit",
         1000,
@@ -958,6 +957,10 @@ public:
 
     BoolSetting connectAnonymouslyWhenBanned = {
         "/misc/connectAnonymouslyWhenBanned", true};
+    /// Also read chat on extra anonymous connections and show whichever copy
+    /// of a message arrives first.
+    BoolSetting twitchMirrorReadConnection = {
+        "/misc/alpharino/twitchMirrorReadConnection", true};
     EnumStringSetting<TwitchReadConnectionMode> twitchReadConnectionMode = {
         "/misc/x-7tv/twitchReadConnectionMode",
         TwitchReadConnectionMode::Authenticated};

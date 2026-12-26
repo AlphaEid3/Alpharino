@@ -23,7 +23,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -49,6 +49,16 @@
                     "type": "TimestampElement"
                 },
                 {
+                    "flags": "ModeratorTools",
+                    "link": {
+                        "type": "None",
+                        "value": ""
+                    },
+                    "tooltip": "",
+                    "trailingSpace": true,
+                    "type": "TwitchModerationElement"
+                },
+                {
                     "emote": {
                         "homePage": "https://www.twitch.tv/forsen",
                         "images": {
@@ -61,10 +71,10 @@
                     },
                     "flags": "BadgeSharedChannel",
                     "link": {
-                        "type": "None",
-                        "value": ""
+                        "type": "MuteSharedChatSource",
+                        "value": "22484632"
                     },
-                    "tooltip": "Shared Message from forsen",
+                    "tooltip": "Shared message from forsen. Click to hide messages from this channel in this split.",
                     "trailingSpace": true,
                     "type": "BadgeElement"
                 },

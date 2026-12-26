@@ -8,7 +8,6 @@
 #include "common/Channel.hpp"
 #include "common/Common.hpp"
 #include "common/QLogging.hpp"
-#include "controllers/chat/EmoteUsageStats.hpp"
 #include "controllers/hotkeys/HotkeyCategory.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "controllers/recording/ChatRecordingController.hpp"
@@ -458,22 +457,6 @@ NotebookTab::NotebookTab(Notebook *notebook, Role role)
             }
         }
         LogSearchDialog::open(this->window(), channelName);
-    });
-    auto *emoteStats = this->menu_.addMenu("Show emote stats");
-    QObject::connect(emoteStats, &QMenu::aboutToShow, this, [this, emoteStats] {
-        QString channelName;
-        if (auto *container = dynamic_cast<SplitContainer *>(this->page))
-        {
-            if (auto *split = container->getSelectedSplit())
-            {
-                const auto channel = split->getChannel();
-                if (channel && channel->isTwitchChannel())
-                {
-                    channelName = channel->getName();
-                }
-            }
-        }
-        fillEmoteStatsMenu(*emoteStats, channelName);
     });
 
     auto *tabColorMenu = this->menu_.addMenu("Tab Color");

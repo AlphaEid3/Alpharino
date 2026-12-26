@@ -450,29 +450,6 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         ->addKeywords({"slowmode", "timeout"})
         ->addTo(layout);
 
-    SettingWidget::checkbox("Time messages to land before chat pauses",
-                            s.timeMessagesBeforeChatPauses)
-        ->setTooltip(
-            "In a very fast Twitch chat, hold a message and send it when the "
-            "incoming messages are about to pause, so it sits near the bottom. "
-            "This does not send extra messages and does not change Twitch "
-            "slow mode or rate limits. Esc cancels the hold.")
-        ->addKeywords({"pause", "timing", "fast chat"})
-        ->addTo(layout);
-    SettingWidget::intInput("Max hold before sending anyway",
-                            s.timeMessagesBeforeChatPausesTimeout,
-                            {.min = 1, .max = 30, .suffix = " s"})
-        ->setTooltip("If a pause is not detected in time, send the held "
-                     "message anyway.")
-        ->conditionallyEnabledBy(s.timeMessagesBeforeChatPauses)
-        ->addTo(layout);
-    SettingWidget::intInput("Only hold above this speed",
-                            s.timeMessagesBeforeChatPausesRate,
-                            {.min = 1, .max = 100, .suffix = " msg/s"})
-        ->setTooltip("The hold stays off until the channel is at least this "
-                     "many messages per second.")
-        ->conditionallyEnabledBy(s.timeMessagesBeforeChatPauses)
-        ->addTo(layout);
     SettingWidget::lineEdit("Local blocked terms", s.localBlockedTerms,
                             "comma or newline separated")
         ->setTooltip(
@@ -1809,6 +1786,21 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                             })
         ->addTo(layout);
 
+    SettingWidget::intInput("Messages kept in tabs you're not looking at",
+                            s.scrollbackHiddenLimit,
+                            {
+                                .min = MIN_SCROLLBACK_LIMIT,
+                                .max = MAX_SCROLLBACK_LIMIT,
+                                .singleStep = 100,
+                            })
+        ->setTooltip(
+            "A tab you haven't looked at for 5 minutes drops everything older "
+            "than its newest messages to save memory. The tab you're on, and "
+            "tabs you left scrolled up, keep the full scrollback. Set this as "
+            "high as the scrollback limit to never drop anything early.")
+        ->addKeywords({"memory", "ram", "history"})
+        ->addTo(layout);
+
     SettingWidget::intInput("Usercard scrollback limit (requires restart)",
                             s.scrollbackUsercardLimit,
                             {
@@ -1861,6 +1853,18 @@ void GeneralPage::initLayout(GeneralPageView &layout)
             "reads without joining as that account. Anonymous (parallel) "
             "uses multiple connections to join many channels faster. "
             "Sending messages still uses your logged in account.")
+        ->addTo(layout);
+
+    SettingWidget::checkbox(
+        "Read chat over a second connection (smoother fast chats, requires "
+        "restart)",
+        s.twitchMirrorReadConnection)
+        ->setTooltip(
+            "Twitch sometimes holds back chat on one connection for half a "
+            "second or more, then sends it all at once. Reading over two extra "
+            "anonymous connections as well and showing whichever copy arrives "
+            "first removes most of those pauses. Only used with the "
+            "Authenticated read mode.")
         ->addTo(layout);
 
     SettingWidget::checkbox("Connect anonymously when banned",

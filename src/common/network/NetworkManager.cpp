@@ -29,14 +29,13 @@ void NetworkManager::deinit()
     assert(NetworkManager::workerThread);
     assert(NetworkManager::accessManager);
 
-    NetworkManager::accessManager->deleteLater();
+    // Requests that are already queued on the worker still use the access
+    // manager, so it has to outlive the worker's event loop.
+    QObject::connect(NetworkManager::workerThread, &QThread::finished,
+                     NetworkManager::accessManager, &QObject::deleteLater);
+    NetworkManager::workerThread->quit();
+    NetworkManager::workerThread->wait();
     NetworkManager::accessManager = nullptr;
-
-    if (NetworkManager::workerThread)
-    {
-        NetworkManager::workerThread->quit();
-        NetworkManager::workerThread->wait();
-    }
 
     NetworkManager::workerThread->deleteLater();
     NetworkManager::workerThread = nullptr;
