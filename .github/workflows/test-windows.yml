@@ -141,7 +141,18 @@ jobs:
               -DBUILD_WITH_CRASHPAD="$Env:C2_ENABLE_CRASHPAD" `
               -DCHATTERINO_SPELLCHECK=On `
               ..
-          ninja
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Keep going so one run shows every error, and surface the errors as
+          # annotations, which can be read without opening the log.
+          ninja -k 0 | Tee-Object -FilePath ninja.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Select-String -Path ninja.log -Pattern '(: (fatal )?error|^lld-link: error|^FAILED:)' |
+              ForEach-Object { $_.Line } | Select-Object -Unique -First 60 |
+              Group-Object { [math]::Floor($script:n++ / 8) } |
+              ForEach-Object { "::error title=Build errors::" + ($_.Group -join '%0A') }
+            exit $code
+          }
         working-directory: build-test
 
       - name: Download and extract Twitch PubSub Server Test
