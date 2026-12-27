@@ -53,10 +53,13 @@ jobs:
           modules: ${{ env.QT_MODULES }}
           version: ${{ matrix.qt-version }}
 
+      # Pinned: newer toolsets on the image need a newer Clang than it ships,
+      # and MSVC 14.51 aborted twitch-eventsub-ws-test.exe with 0xc0000409.
       - name: Enable Developer Command Prompt
         uses: Chatterino/msvc-dev-cmd@v2.0.5
         with:
           arch: x64
+          toolset: "14.44"
 
       - name: Setup sccache
         # A transient GitHub download failure should not fail the tests.
@@ -74,7 +77,7 @@ jobs:
       - name: Cache conan packages
         uses: actions/cache@v5
         with:
-          key: ${{ runner.os }}-${{ runner.arch }}-conan-user-${{ hashFiles('**/conanfile.py') }}-QT6
+          key: ${{ runner.os }}-${{ runner.arch }}-conan-user-${{ hashFiles('**/conanfile.py') }}-QT6-msvc194
           path: ~/.conan2/
 
       - name: Install Conan
@@ -96,6 +99,8 @@ jobs:
           cd build-test
           conan install .. `
               -s build_type=RelWithDebInfo `
+              -s compiler.version=194 `
+              -c tools.microsoft.msbuild:vs_version=18 `
               -c tools.cmake.cmaketoolchain:generator="Ninja" `
               -b missing `
               --output-folder=. `
@@ -119,20 +124,14 @@ jobs:
           Expand-Archive httpbox.zip -DestinationPath httpbox
           rm httpbox.zip
 
-      # MSVC 14.51 still aborts twitch-eventsub-ws-test.exe with 0xc0000409
-      # during gtest discovery. Build the tests with clang-cl and lld.
-      # cmcldeps plus a ccache RULE_LAUNCH_COMPILE prefix makes clang-cl
-      # receive rc.exe's /fo flag, so compile resources with rc.exe directly.
       - name: Build
         run: |
           Remove-Item Env:RULE_LAUNCH_COMPILE, Env:RULE_LAUNCH_LINK, Env:RULE_LAUNCH_CUSTOM, Env:CMAKE_C_COMPILER_LAUNCHER, Env:CMAKE_CXX_COMPILER_LAUNCHER, Env:CMAKE_RC_COMPILER_LAUNCHER -ErrorAction SilentlyContinue
           cmake `
               -G Ninja `
-              -DCMAKE_CXX_COMPILER=clang-cl `
-              -DCMAKE_C_COMPILER=clang-cl `
+              -DCMAKE_CXX_COMPILER=cl `
+              -DCMAKE_C_COMPILER=cl `
               -DCMAKE_RC_COMPILER=rc.exe `
-              -DCMAKE_NINJA_CMCLDEPS_RC=OFF `
-              -DCMAKE_LINKER_TYPE=LLD `
               -DCMAKE_BUILD_TYPE=RelWithDebInfo `
               -DBUILD_TESTS=On `
               -DBUILD_APP=OFF `
@@ -147,7 +146,7 @@ jobs:
           ninja -k 0 | Tee-Object -FilePath ninja.log
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            Select-String -Path ninja.log -Pattern '(: (fatal )?error|^lld-link: error|^FAILED:)' |
+            Select-String -Path ninja.log -Pattern '(: (fatal )?error)' |
               ForEach-Object { $_.Line } | Select-Object -Unique -First 60 |
               Group-Object { [math]::Floor($script:n++ / 8) } |
               ForEach-Object { "::error title=Build errors::" + ($_.Group -join '%0A') }
@@ -171,7 +170,13 @@ jobs:
           cd ..\pubsub-server-test
           ./server 127.0.0.1:9050 127.0.0.1:9052 &
           cd ..\build-test
-          ctest --repeat until-pass:4 --output-on-failure
+          ctest --repeat until-pass:4 --output-on-failure | Tee-Object -FilePath ctest.log
+          $code = $LASTEXITCODE
+          $summary = Select-String -Path ctest.log -Pattern 'tests passed|\((Failed|Timeout|SEGFAULT|Not Run|Exit code.*)\)$' |
+            ForEach-Object { $_.Line.Trim() } | Select-Object -Unique -First 60
+          $level = if ($code -ne 0) { "error" } else { "notice" }
+          echo "::$level title=Test results::$($summary -join '%0A')"
+          exit $code
         working-directory: build-test
 
       - name: Clean Conan cache
