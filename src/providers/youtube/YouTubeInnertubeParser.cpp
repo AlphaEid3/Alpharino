@@ -318,8 +318,7 @@ bool parseMessageRuns(const QJsonValue &value, YouTubeMessage &message)
     return !message.runs.empty() && !message.text.trimmed().isEmpty();
 }
 
-bool parseOptionalMessageRuns(const QJsonValue &value,
-                              YouTubeMessage &message)
+bool parseOptionalMessageRuns(const QJsonValue &value, YouTubeMessage &message)
 {
     if (value.isUndefined() || value.isNull())
     {
@@ -374,14 +373,13 @@ void parseAuthorBadges(const QJsonValue &value, YouTubeAuthor &author)
         const auto tooltip =
             boundedString(renderer.value(u"tooltip"_s), MAX_NAME_CHARS)
                 .value_or(QString{});
-        const auto label =
-            boundedString(renderer.value(u"accessibility"_s)
-                              .toObject()
-                              .value(u"accessibilityData"_s)
-                              .toObject()
-                              .value(u"label"_s),
-                          MAX_NAME_CHARS)
-                .value_or(QString{});
+        const auto label = boundedString(renderer.value(u"accessibility"_s)
+                                             .toObject()
+                                             .value(u"accessibilityData"_s)
+                                             .toObject()
+                                             .value(u"label"_s),
+                                         MAX_NAME_CHARS)
+                               .value_or(QString{});
         const auto fallback = (tooltip + u' ' + label).toLower();
         const auto membershipBadge =
             bestThumbnail(renderer.value(u"customThumbnail"_s));
@@ -396,8 +394,7 @@ void parseAuthorBadges(const QJsonValue &value, YouTubeAuthor &author)
         {
             author.isMember = true;
             author.membershipBadgeUrl = membershipBadge;
-            author.membershipBadgeTooltip =
-                tooltip.isEmpty() ? label : tooltip;
+            author.membershipBadgeTooltip = tooltip.isEmpty() ? label : tooltip;
         }
     }
 }
@@ -479,6 +476,42 @@ std::optional<YouTubeMessage> parsePaidRenderer(const QJsonObject &renderer,
     return message;
 }
 
+std::optional<YouTubeMessage> parsePaidStickerRenderer(
+    const QJsonObject &renderer, QStringView liveChatID)
+{
+    const auto id = requiredID(renderer.value(u"id"_s));
+    if (!id)
+    {
+        return std::nullopt;
+    }
+
+    YouTubeMessage message;
+    message.id = *id;
+    message.liveChatId = liveChatID.toString();
+    message.kind = YouTubeMessageKind::SuperChat;
+    message.publishedAt = parseTimestamp(renderer.value(u"timestampUsec"_s));
+    if (!parseRendererAuthor(renderer, message.author))
+    {
+        return std::nullopt;
+    }
+    message.amountDisplayString =
+        plainText(renderer.value(u"purchaseAmountText"_s), 128).trimmed();
+    if (message.amountDisplayString.isEmpty())
+    {
+        return std::nullopt;
+    }
+    message.text = superStickerText(renderer.value(u"sticker"_s)
+                                        .toObject()
+                                        .value(u"accessibility"_s)
+                                        .toObject()
+                                        .value(u"accessibilityData"_s)
+                                        .toObject()
+                                        .value(u"label"_s)
+                                        .toString()
+                                        .left(MAX_MESSAGE_CHARS));
+    return message;
+}
+
 std::optional<YouTubeMessage> parseMembershipRenderer(
     const QJsonObject &renderer, QStringView liveChatID)
 {
@@ -527,19 +560,17 @@ std::optional<YouTubeMessage> parseGiftPurchaseRenderer(
         return std::nullopt;
     }
 
-    const auto header =
-        renderer.value(u"header"_s)
-            .toObject()
-            .value(u"liveChatSponsorshipsHeaderRenderer"_s)
-            .toObject();
+    const auto header = renderer.value(u"header"_s)
+                            .toObject()
+                            .value(u"liveChatSponsorshipsHeaderRenderer"_s)
+                            .toObject();
     if (header.isEmpty())
     {
         return std::nullopt;
     }
 
     auto authorRenderer = header;
-    if (const auto authorID =
-            renderer.value(u"authorExternalChannelId"_s);
+    if (const auto authorID = renderer.value(u"authorExternalChannelId"_s);
         !authorID.isUndefined() && !authorID.isNull())
     {
         authorRenderer.insert(u"authorExternalChannelId"_s, authorID);
@@ -563,8 +594,55 @@ std::optional<YouTubeMessage> parseGiftPurchaseRenderer(
     return message;
 }
 
-std::optional<YouTubeMessage> parseSupportedRenderer(
-    const QJsonObject &item, QStringView liveChatID)
+// Gifts bought with Jewels. They come as a view model with only the author's
+// handle, the text ("sent Party hat") and the gift picture: no channel id and
+// no Jewels value.
+std::optional<YouTubeMessage> parseGiftViewModel(const QJsonObject &model,
+                                                 QStringView liveChatID)
+{
+    const auto id = requiredID(model.value(u"id"_s));
+    const auto name = boundedString(
+        model.value(u"authorName"_s).toObject().value(u"content"_s),
+        MAX_NAME_CHARS, true);
+    const auto text =
+        boundedString(model.value(u"text"_s).toObject().value(u"content"_s),
+                      MAX_MESSAGE_CHARS, true);
+    if (!id || !name || !text || name->trimmed().isEmpty() ||
+        text->trimmed().isEmpty())
+    {
+        return std::nullopt;
+    }
+
+    YouTubeMessage message;
+    message.id = *id;
+    message.liveChatId = liveChatID.toString();
+    message.kind = YouTubeMessageKind::Gift;
+    message.publishedAt = QDateTime::currentDateTimeUtc();
+    applyYouTubeAuthorName(message.author, name->trimmed());
+    message.eventText = text->trimmed();
+
+    qint64 bestWidth = -1;
+    for (const auto &source :
+         model.value(u"giftImage"_s).toObject().value(u"sources"_s).toArray())
+    {
+        const auto object = source.toObject();
+        const auto url = boundedString(object.value(u"url"_s), 8'192, true);
+        const auto width = object.value(u"width"_s).toInteger();
+        if (url && width > bestWidth)
+        {
+            auto image = url->startsWith(u"//") ? u"https:"_s + *url : *url;
+            if (isTrustedYouTubeImageUrl(image))
+            {
+                bestWidth = width;
+                message.giftImageUrl = image;
+            }
+        }
+    }
+    return message;
+}
+
+std::optional<YouTubeMessage> parseSupportedRenderer(const QJsonObject &item,
+                                                     QStringView liveChatID)
 {
     if (const auto renderer = item.value(u"liveChatTextMessageRenderer"_s);
         renderer.isObject())
@@ -576,6 +654,11 @@ std::optional<YouTubeMessage> parseSupportedRenderer(
     {
         return parsePaidRenderer(renderer.toObject(), liveChatID);
     }
+    if (const auto renderer = item.value(u"liveChatPaidStickerRenderer"_s);
+        renderer.isObject())
+    {
+        return parsePaidStickerRenderer(renderer.toObject(), liveChatID);
+    }
     if (const auto renderer = item.value(u"liveChatMembershipItemRenderer"_s);
         renderer.isObject())
     {
@@ -586,6 +669,11 @@ std::optional<YouTubeMessage> parseSupportedRenderer(
         renderer.isObject())
     {
         return parseGiftPurchaseRenderer(renderer.toObject(), liveChatID);
+    }
+    if (const auto model = item.value(u"giftMessageViewModel"_s);
+        model.isObject())
+    {
+        return parseGiftViewModel(model.toObject(), liveChatID);
     }
     return std::nullopt;
 }
@@ -639,8 +727,7 @@ struct ActionParser {
         const auto messageChars = message.text.size() +
                                   message.eventText.size() +
                                   message.amountDisplayString.size();
-        if (messageChars >
-            MAX_TOTAL_MESSAGE_CHARS - this->totalMessageChars)
+        if (messageChars > MAX_TOTAL_MESSAGE_CHARS - this->totalMessageChars)
         {
             this->fatalError = u"YouTube returned too much live chat text."_s;
             return;
@@ -691,10 +778,8 @@ struct ActionParser {
         const auto addValue = action.value(u"addChatItemAction"_s);
         if (addValue.isObject())
         {
-            const auto item =
-                addValue.toObject().value(u"item"_s).toObject();
-            if (auto message =
-                    parseSupportedRenderer(item, this->liveChatID))
+            const auto item = addValue.toObject().value(u"item"_s).toObject();
+            if (auto message = parseSupportedRenderer(item, this->liveChatID))
             {
                 this->append(std::move(*message));
             }
@@ -705,10 +790,8 @@ struct ActionParser {
         if (replaceValue.isObject())
         {
             const auto replace = replaceValue.toObject();
-            const auto item =
-                replace.value(u"replacementItem"_s).toObject();
-            if (auto message =
-                    parseSupportedRenderer(item, this->liveChatID))
+            const auto item = replace.value(u"replacementItem"_s).toObject();
+            if (auto message = parseSupportedRenderer(item, this->liveChatID))
             {
                 message->replacesExisting = true;
                 const auto target =
@@ -754,7 +837,6 @@ struct ActionParser {
                 return;
             }
         }
-
     }
 };
 
@@ -857,7 +939,7 @@ QString responseError(const QJsonObject &response)
     return {};
 }
 
-}
+}  // namespace
 
 namespace chatterino {
 
@@ -972,4 +1054,4 @@ YouTubeInnertubeParseResult parseYouTubeInnertubeChat(
     return result;
 }
 
-}
+}  // namespace chatterino

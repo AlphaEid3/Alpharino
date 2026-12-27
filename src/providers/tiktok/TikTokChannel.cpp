@@ -1,12 +1,16 @@
 #include "providers/tiktok/TikTokChannel.hpp"
 
 #include "Application.hpp"
+#include "controllers/accounts/AccountController.hpp"
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
+#include "providers/tiktok/TikTokAccount.hpp"
 #include "providers/tiktok/TikTokChatServer.hpp"
 #include "providers/tiktok/TikTokMessageBuilder.hpp"
 #include "providers/tiktok/TikTokText.hpp"
+#include "providers/tiktok/TikTokTypes.hpp"
+#include "providers/twitch/ActivityFeed.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 
 #include <QRandomGenerator>
@@ -277,8 +281,7 @@ void TikTokChannel::protocolFailed(quint64 generation)
 {
     if (generation == this->generation_ && !this->stopped_)
     {
-        this->retry(
-            u"TikTok sent an unsupported chat response. Retrying…"_s);
+        this->retry(u"TikTok sent an unsupported chat response. Retrying…"_s);
     }
 }
 
@@ -489,6 +492,21 @@ void TikTokChannel::receive(quint64 generation, tiktok::Batch batch)
         this->rememberEvent(event.id);
         this->rememberEvent(giftKey);
 
+        // Follows and shares would flood chat, so they only go to the feed
+        if (event.kind == TikTokEvent::Kind::Follow ||
+            event.kind == TikTokEvent::Kind::Share)
+        {
+            if (!event.historical)
+            {
+                activityfeed::addPlatformEvent(
+                    *this, message,
+                    event.kind == TikTokEvent::Kind::Follow
+                        ? activityfeed::EventType::Follow
+                        : activityfeed::EventType::Share);
+            }
+            continue;
+        }
+
         if (this->deletedMessages_.contains(event.id))
         {
             message->flags.set(MessageFlag::Disabled,
@@ -508,6 +526,17 @@ void TikTokChannel::receive(quint64 generation, tiktok::Batch batch)
         {
             getApp()->getTwitch()->getMentionsChannel()->addMessage(
                 message, MessageContext::Repost);
+        }
+        if (event.kind == TikTokEvent::Kind::Gift)
+        {
+            activityfeed::addPlatformEvent(*this, message,
+                                           activityfeed::EventType::Paid,
+                                           static_cast<double>(event.value));
+        }
+        else if (event.kind == TikTokEvent::Kind::Subscription)
+        {
+            activityfeed::addPlatformEvent(*this, message,
+                                           activityfeed::EventType::Sub);
         }
         MessageBuilder::triggerHighlights(this, message, alert);
     }
@@ -547,4 +576,4 @@ void TikTokChannel::sendMessage(const QString &message)
     this->server_.send(this->weakFromThis().lock(), message);
 }
 
-}
+}  // namespace chatterino

@@ -15,13 +15,16 @@
 #include "providers/bttv/liveupdates/BttvLiveUpdateMessages.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "singletons/Settings.hpp"
+#include "util/ComputeOnWorker.hpp"
 #include "util/Helpers.hpp"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QStringLiteral>
 #include <QThread>
 
+#include <atomic>
 #include <tuple>
 
 namespace {
@@ -144,7 +147,7 @@ EmotePtr cachedOrMake(Emote &&emote, const EmoteId &id)
     static size_t newEntriesSinceSweep = 0;
 
     return cachedOrMakeEmotePtr(std::move(emote), cache, mutex,
-                               newEntriesSinceSweep, id);
+                                newEntriesSinceSweep, id);
 }
 
 CreateEmoteResult createChannelEmote(const QString &channelDisplayName,
@@ -169,13 +172,12 @@ CreateEmoteResult createChannelEmote(const QString &channelDisplayName,
                 Image::fromUrl(getEmoteLinkV3(id, "3x"), 0.25, baseSize * 4),
             },
         .tooltip =
-            Tooltip{
-                QString("%1<br>%2 BetterTTV Emote<br>By: %3")
-                    .arg(name.string)
+            Tooltip{QString("%1<br>%2 BetterTTV Emote<br>By: %3")
+                        .arg(name.string)
 
-                    .arg(author.string.isEmpty() ? "Channel" : "Shared")
-                    .arg(author.string.isEmpty() ? channelDisplayName
-                                                 : author.string)},
+                        .arg(author.string.isEmpty() ? "Channel" : "Shared")
+                        .arg(author.string.isEmpty() ? channelDisplayName
+                                                     : author.string)},
         .homePage = Url{EMOTE_LINK_FORMAT.arg(id.string)},
         .zeroWidth = false,
         .id = id,
@@ -236,14 +238,14 @@ bool updateChannelEmote(Emote &emote, const QString &channelDisplayName,
     return anyModifications;
 }
 
-}
+}  // namespace
 
 namespace chatterino {
 
 using namespace bttv::detail;
 
 EmoteMap bttv::detail::parseGlobalEmotes(const QJsonArray &jsonEmotes,
-                                      const EmoteMap &currentEmotes)
+                                         const EmoteMap &currentEmotes)
 {
     auto emotes = EmoteMap();
 
@@ -335,19 +337,43 @@ void BttvEmotes::loadEmotes()
         return;
     }
 
-    readProviderEmotesCache("global", "betterttv", [this](const auto &jsonDoc) {
-        auto emotes = this->global_.get();
-        auto parsed = parseGlobalEmotes(jsonDoc.array(), *emotes);
-        this->setEmotes(std::make_shared<EmoteMap>(std::move(parsed)));
-    });
+    const auto epoch = ++this->loadEpoch_;
+    auto networkApplied = std::make_shared<std::atomic<bool>>(false);
+    readProviderEmotesCache(
+        "global", "betterttv",
+        [this, epoch, networkApplied](const auto &jsonDoc) {
+            auto emotes = this->global_.get();
+            auto parsed = parseGlobalEmotes(jsonDoc.array(), *emotes);
+            auto map = std::make_shared<const EmoteMap>(std::move(parsed));
+            runInGuiThread([this, epoch, networkApplied, map] {
+                if (epoch != this->loadEpoch_ || networkApplied->load())
+                {
+                    return;
+                }
+                this->setEmotes(std::shared_ptr<const EmoteMap>(map));
+            });
+        });
 
     NetworkRequest(QString(globalEmoteApiUrl))
         .timeout(30000)
-        .onSuccess([this](auto result) {
-            writeProviderEmotesCache("global", "betterttv", result.getData());
+        .onSuccess([this, epoch, networkApplied](auto result) {
+            auto bytes = result.getData();
+            writeProviderEmotesCache("global", "betterttv", bytes);
             auto emotes = this->global_.get();
-            auto parsed = parseGlobalEmotes(result.parseJsonArray(), *emotes);
-            this->setEmotes(std::make_shared<EmoteMap>(std::move(parsed)));
+            computeOnWorker(
+                [bytes, emotes] {
+                    return std::make_shared<const EmoteMap>(parseGlobalEmotes(
+                        QJsonDocument::fromJson(bytes).array(), *emotes));
+                },
+                [this, epoch,
+                 networkApplied](std::shared_ptr<const EmoteMap> map) {
+                    if (epoch != this->loadEpoch_)
+                    {
+                        return;
+                    }
+                    networkApplied->store(true);
+                    this->setEmotes(std::move(map));
+                });
         })
         .onError([](auto result) {
             qCWarning(chatterinoBttv) << "Failed to fetch global BTTV emotes. "
@@ -371,24 +397,34 @@ void BttvEmotes::loadChannel(std::weak_ptr<Channel> channel,
         QString(bttvChannelEmoteApiUrl) + channelId,
         [callback = std::move(callback), channel, channelId, channelDisplayName,
          manualRefresh](auto result) {
-            auto emotes =
-                parseChannelEmotes(result.parseJson(), channelDisplayName);
-            bool hasEmotes = !emotes.empty();
-            writeProviderEmotesCache(channelId, "betterttv", result.getData());
-            callback(std::move(emotes));
-
-            if (auto shared = channel.lock(); manualRefresh && shared)
-            {
-                if (hasEmotes)
-                {
-                    shared->addSystemMessage(
-                        "BetterTTV channel emotes reloaded.");
-                }
-                else
-                {
-                    shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
-                }
-            }
+            auto bytes = result.getData();
+            writeProviderEmotesCache(channelId, "betterttv", bytes);
+            computeOnWorker(
+                [bytes, channelDisplayName] {
+                    return parseChannelEmotes(
+                        QJsonDocument::fromJson(bytes).object(),
+                        channelDisplayName);
+                },
+                [callback = std::move(callback), channel,
+                 manualRefresh](EmoteMap emotes) {
+                    const bool hasEmotes = !emotes.empty();
+                    if (callback)
+                    {
+                        callback(std::move(emotes));
+                    }
+                    if (auto shared = channel.lock(); manualRefresh && shared)
+                    {
+                        if (hasEmotes)
+                        {
+                            shared->addSystemMessage(
+                                "BetterTTV channel emotes reloaded.");
+                        }
+                        else
+                        {
+                            shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
+                        }
+                    }
+                });
         },
         [channelId, channel, manualRefresh, cacheHit](auto result) {
             auto shared = channel.lock();
@@ -399,7 +435,6 @@ void BttvEmotes::loadChannel(std::weak_ptr<Channel> channel,
 
             if (result.status() == 404)
             {
-
                 if (manualRefresh)
                 {
                     shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
@@ -407,7 +442,6 @@ void BttvEmotes::loadChannel(std::weak_ptr<Channel> channel,
             }
             else
             {
-
                 auto errorString = result.formatError();
                 qCWarning(chatterinoBttv)
                     << "Error fetching BTTV emotes for channel" << channelId
@@ -431,7 +465,6 @@ EmotePtr BttvEmotes::addEmote(
     Atomic<std::shared_ptr<const EmoteMap>> &channelEmoteMap,
     const BttvLiveUpdateEmoteUpdateAddMessage &message)
 {
-
     EmoteMap updatedMap = *channelEmoteMap.get();
     auto result = createChannelEmote(channelDisplayName, message.jsonEmote);
 
@@ -447,13 +480,11 @@ std::optional<std::pair<EmotePtr, EmotePtr>> BttvEmotes::updateEmote(
     Atomic<std::shared_ptr<const EmoteMap>> &channelEmoteMap,
     const BttvLiveUpdateEmoteUpdateAddMessage &message)
 {
-
     EmoteMap updatedMap = *channelEmoteMap.get();
 
     auto it = updatedMap.findEmote(QString(), message.emoteID);
     if (it == updatedMap.end())
     {
-
         return std::nullopt;
     }
     auto oldEmotePtr = it->second;
@@ -463,7 +494,6 @@ std::optional<std::pair<EmotePtr, EmotePtr>> BttvEmotes::updateEmote(
 
     if (!updateChannelEmote(emote, channelDisplayName, message.jsonEmote))
     {
-
         return std::nullopt;
     }
 
@@ -479,12 +509,10 @@ std::optional<EmotePtr> BttvEmotes::removeEmote(
     Atomic<std::shared_ptr<const EmoteMap>> &channelEmoteMap,
     const BttvLiveUpdateEmoteRemoveMessage &message)
 {
-
     EmoteMap updatedMap = *channelEmoteMap.get();
     auto it = updatedMap.findEmote(QString(), message.emoteID);
     if (it == updatedMap.end())
     {
-
         return std::nullopt;
     }
     auto emote = it->second;
@@ -494,4 +522,4 @@ std::optional<EmotePtr> BttvEmotes::removeEmote(
     return emote;
 }
 
-}
+}  // namespace chatterino

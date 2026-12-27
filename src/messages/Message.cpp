@@ -62,7 +62,7 @@ QString highlightMatchSourceName(HighlightMatchSource source)
     return {};
 }
 
-}
+}  // namespace
 
 Message::Message()
     : parseTime(QTime::currentTime())
@@ -364,6 +364,34 @@ bool Message::usesTwitchGigantifyPresentation() const
            getSettings()->enableGigantifyEmotes;
 }
 
+bool Message::isConnectionMessage() const
+{
+    return this->flags.hasAny({
+        MessageFlag::ConnectedMessage,
+        MessageFlag::DisconnectedMessage,
+        MessageFlag::ConnectionNotice,
+    });
+}
+
+qint64 Message::msecsSinceParsed() const
+{
+    constexpr qint64 msecsPerHour = 60LL * 60 * 1000;
+    constexpr qint64 msecsPerDay = 24 * msecsPerHour;
+
+    const qint64 msecs = this->parseTime.msecsTo(QTime::currentTime());
+    if (msecs >= 0)
+    {
+        return msecs;
+    }
+    // A bit in the future: the clock went back (DST, time sync). Further back:
+    // the message is from before midnight.
+    if (msecs > -2 * msecsPerHour)
+    {
+        return 0;
+    }
+    return msecs + msecsPerDay;
+}
+
 Message::ClientDetectionStatus Message::classifyClientNonce(
     const QString &nonce)
 {
@@ -383,10 +411,9 @@ Message::ClientDetectionStatus Message::classifyClientNonce(
     }
 
     if (nonce.size() != 36 || nonce.at(8) != QLatin1Char('-') ||
-        nonce.at(13) != QLatin1Char('-') ||
-        nonce.at(18) != QLatin1Char('-') ||
-        nonce.at(23) != QLatin1Char('-') ||
-        nonce.at(14) != QLatin1Char('4') || !isUuidVariant(nonce.at(19)))
+        nonce.at(13) != QLatin1Char('-') || nonce.at(18) != QLatin1Char('-') ||
+        nonce.at(23) != QLatin1Char('-') || nonce.at(14) != QLatin1Char('4') ||
+        !isUuidVariant(nonce.at(19)))
     {
         return Status::Abnormal;
     }
@@ -430,7 +457,6 @@ Message::ReplyStatus Message::isReplyable() const
 {
     if (this->loginName.isEmpty())
     {
-
         return ReplyStatus::NotReplyable;
     }
 
@@ -453,7 +479,6 @@ Message::ReplyStatus Message::isReplyable() const
             assert(this != rootPtr.get());
             if (rootPtr->isReplyable() == ReplyStatus::NotReplyable)
             {
-
                 return ReplyStatus::NotReplyableDueToThread;
             }
 
@@ -466,4 +491,4 @@ Message::ReplyStatus Message::isReplyable() const
                             : ReplyStatus::NotReplyable;
 }
 
-}
+}  // namespace chatterino

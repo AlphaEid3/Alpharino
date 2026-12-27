@@ -114,9 +114,8 @@ void jsonRequest(const QUrl &url, NetworkRequestType type,
                  const QString &accessToken, const QJsonObject *body,
                  bool hideBody, ApiJsonCallback callback)
 {
-    auto request = NetworkRequest(url, type)
-                       .timeout(20000)
-                       .maximumResponseSize(16 * 1024 * 1024);
+    auto request = NetworkRequest(url, type).timeout(20000).maximumResponseSize(
+        16 * 1024 * 1024);
     if (!accessToken.isEmpty())
     {
         request = std::move(request).header("Authorization",
@@ -163,15 +162,14 @@ void deleteLiveChatBan(const QString &banID, const QString &accessToken,
     jsonRequest(
         apiUrl(u"liveChat/bans"_s, query), NetworkRequestType::Delete,
         accessToken, nullptr, false,
-        [banID, accessToken, callback = std::move(callback), mayRetry](
-            Expected<QJsonObject, YouTubeApiError> result) mutable {
+        [banID, accessToken, callback = std::move(callback),
+         mayRetry](Expected<QJsonObject, YouTubeApiError> result) mutable {
             if (!result && mayRetry &&
                 youtube::detail::shouldRetryLiveChatBanDelete(result.error()))
             {
                 QTimer::singleShot(
-                    1250ms,
-                    [banID, accessToken,
-                     callback = std::move(callback)]() mutable {
+                    1250ms, [banID, accessToken,
+                             callback = std::move(callback)]() mutable {
                         deleteLiveChatBan(banID, accessToken,
                                           std::move(callback), false);
                     });
@@ -331,6 +329,12 @@ void requestPublicLivePage(const QUrl &url, PublicPageCallback callback)
 using ResolveCallback =
     std::function<void(ExpectedStr<YouTubeResolvedChannel>)>;
 
+bool isChannelID(const QString &source)
+{
+    static const QRegularExpression pattern(u"^UC[A-Za-z0-9_-]{22}\\z"_s);
+    return pattern.match(source).hasMatch();
+}
+
 ParsedSource parseSource(const QString &raw)
 {
     auto source = raw.trimmed();
@@ -358,6 +362,7 @@ ParsedSource parseSource(const QString &raw)
     }
     else if (source.startsWith(u"www.youtube.com/"_s, Qt::CaseInsensitive) ||
              source.startsWith(u"youtube.com/"_s, Qt::CaseInsensitive) ||
+             source.startsWith(u"m.youtube.com/"_s, Qt::CaseInsensitive) ||
              source.startsWith(u"youtu.be/"_s, Qt::CaseInsensitive))
     {
         url = QUrl::fromUserInput(u"https://"_s + source);
@@ -365,24 +370,30 @@ ParsedSource parseSource(const QString &raw)
 
     if (url.isValid() && !url.host().isEmpty())
     {
+        if (url.scheme() != u"https" && url.scheme() != u"http")
+        {
+            return {};
+        }
         auto host = url.host().toLower();
         if (host.startsWith(u"www."_s))
         {
             host.remove(0, 4);
         }
         const auto parts = url.path().split('/', Qt::SkipEmptyParts);
-        if (host == u"youtu.be"_s && !parts.isEmpty())
+        if (host == u"youtu.be"_s && parts.size() == 1)
         {
             return {SourceKind::Video, parts.front()};
         }
         if (host == u"youtube.com"_s || host.endsWith(u".youtube.com"_s))
         {
             const auto queryVideo = QUrlQuery(url).queryItemValue(u"v"_s);
-            if (!queryVideo.isEmpty())
+            if (!queryVideo.isEmpty() && parts.size() == 1 &&
+                (parts.front() == u"watch" || parts.front() == u"live_chat" ||
+                 parts.front() == u"live_chat_replay"))
             {
                 return {SourceKind::Video, queryVideo};
             }
-            if (parts.size() >= 2 &&
+            if (parts.size() == 2 &&
                 (parts.front() == u"live"_s || parts.front() == u"embed"_s ||
                  parts.front() == u"shorts"_s))
             {
@@ -397,10 +408,10 @@ ParsedSource parseSource(const QString &raw)
                 return {SourceKind::Handle, parts.front()};
             }
         }
+        return {};
     }
 
-    static const QRegularExpression channelPattern(u"^UC[A-Za-z0-9_-]{22}$"_s);
-    if (channelPattern.match(source).hasMatch())
+    if (isChannelID(source))
     {
         return {SourceKind::Channel, source};
     }
@@ -524,7 +535,7 @@ void tokenRequest(
         .execute();
 }
 
-}
+}  // namespace
 
 namespace chatterino {
 
@@ -560,8 +571,8 @@ bool YouTubeApi::isConfigured()
     const bool localTest =
         url.scheme() == u"http"_s &&
         (url.host() == u"127.0.0.1"_s || url.host() == u"localhost"_s);
-    return url.isValid() && !url.host().isEmpty() &&
-           url.userInfo().isEmpty() && !url.hasQuery() && !url.hasFragment() &&
+    return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty() &&
+           !url.hasQuery() && !url.hasFragment() &&
            (url.scheme() == u"https"_s || localTest);
 }
 
@@ -569,6 +580,26 @@ bool YouTubeApi::isOAuthConfigured()
 {
     return !youtube::credentials::oauthClientID().trimmed().isEmpty() &&
            !youtube::credentials::oauthClientSecret().trimmed().isEmpty();
+}
+
+bool YouTubeApi::isValidSource(const QString &source)
+{
+    const auto parsed = parseSource(source);
+    switch (parsed.kind)
+    {
+        case SourceKind::Video:
+            return isVideoID(parsed.value.toLatin1());
+        case SourceKind::Channel:
+            return isChannelID(parsed.value);
+        case SourceKind::Handle: {
+            static const QRegularExpression handle(
+                uR"(^@?[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}._·-]*[\p{L}\p{M}\p{N}])?\z)"_s);
+            return handle.match(parsed.value).hasMatch();
+        }
+        case SourceKind::Invalid:
+            return false;
+    }
+    return false;
 }
 
 QString YouTubeApi::normalizeSource(const QString &source)
@@ -593,9 +624,9 @@ void YouTubeApi::resolveSource(const QString &source,
 {
     if (!isConfigured())
     {
-        callback(makeUnexpected(
-            u"YouTube chat is not configured in this build. "
-            u"The builder must set a YouTube read relay."_s));
+        callback(
+            makeUnexpected(u"YouTube chat is not configured in this build. "
+                           u"The builder must set a YouTube read relay."_s));
         return;
     }
     const auto parsed = parseSource(source);
@@ -830,34 +861,33 @@ void YouTubeApi::getRecentLiveChatMessages(
         {u"part"_s, u"id,snippet,authorDetails"_s},
         {u"maxResults"_s, u"2000"_s},
     };
-    jsonRequest(
-        apiUrl(u"liveChat/messages"_s, query), NetworkRequestType::Get,
-        accessToken, nullptr, false,
-        [callback = std::move(callback)](
-            Expected<QJsonObject, YouTubeApiError> result) mutable {
-            if (!result)
-            {
-                callback(makeUnexpected(result.error()));
-                return;
-            }
+    jsonRequest(apiUrl(u"liveChat/messages"_s, query), NetworkRequestType::Get,
+                accessToken, nullptr, false,
+                [callback = std::move(callback)](
+                    Expected<QJsonObject, YouTubeApiError> result) mutable {
+                    if (!result)
+                    {
+                        callback(makeUnexpected(result.error()));
+                        return;
+                    }
 
-            std::vector<YouTubeMessage> messages;
-            const auto items = result->value(u"items"_s).toArray();
-            messages.reserve(items.size());
-            for (const auto &item : items)
-            {
-                if (!item.isObject())
-                {
-                    continue;
-                }
-                auto message = parseYouTubeMessage(item.toObject());
-                if (!message.isIgnored())
-                {
-                    messages.emplace_back(std::move(message));
-                }
-            }
-            callback(std::move(messages));
-        });
+                    std::vector<YouTubeMessage> messages;
+                    const auto items = result->value(u"items"_s).toArray();
+                    messages.reserve(items.size());
+                    for (const auto &item : items)
+                    {
+                        if (!item.isObject())
+                        {
+                            continue;
+                        }
+                        auto message = parseYouTubeMessage(item.toObject());
+                        if (!message.isIgnored())
+                        {
+                            messages.emplace_back(std::move(message));
+                        }
+                    }
+                    callback(std::move(messages));
+                });
 }
 
 void YouTubeApi::deleteMessage(const QString &messageID,
@@ -924,14 +954,12 @@ void YouTubeApi::unbanUser(const QString &banID, const QString &accessToken,
     deleteLiveChatBan(banID, accessToken, std::move(callback), true);
 }
 
-bool youtube::detail::shouldRetryLiveChatBanDelete(
-    const YouTubeApiError &error)
+bool youtube::detail::shouldRetryLiveChatBanDelete(const YouTubeApiError &error)
 {
     const auto reason = error.reason.trimmed();
-    return reason.compare(u"invalidLiveChatBanId"_s,
-                          Qt::CaseInsensitive) == 0 ||
-           reason.compare(u"liveChatBanNotFound"_s,
-                          Qt::CaseInsensitive) == 0;
+    return reason.compare(u"invalidLiveChatBanId"_s, Qt::CaseInsensitive) ==
+               0 ||
+           reason.compare(u"liveChatBanNotFound"_s, Qt::CaseInsensitive) == 0;
 }
 
 bool youtube::detail::shouldResolveLiveChatMessageDelete(
@@ -948,8 +976,9 @@ std::optional<QString> youtube::detail::findMatchingLiveChatMessageID(
     QStringView messageText, const QDateTime &publishedAt)
 {
     constexpr qint64 MATCH_WINDOW_MS = 60'000;
-    const auto normalizedText =
-        messageText.toString().normalized(QString::NormalizationForm_C).trimmed();
+    const auto normalizedText = messageText.toString()
+                                    .normalized(QString::NormalizationForm_C)
+                                    .trimmed();
     if (authorChannelID.isEmpty() || normalizedText.isEmpty())
     {
         return std::nullopt;
@@ -965,8 +994,7 @@ std::optional<QString> youtube::detail::findMatchingLiveChatMessageID(
                     candidate.text.trimmed().isEmpty()
                 ? candidate.amountDisplayString
                 : candidate.text;
-        if (!candidate.isUserChatMessage() ||
-            candidate.id.isEmpty() ||
+        if (!candidate.isUserChatMessage() || candidate.id.isEmpty() ||
             candidate.author.channelId != authorChannelID ||
             candidateText.normalized(QString::NormalizationForm_C).trimmed() !=
                 normalizedText)
@@ -990,8 +1018,8 @@ std::optional<QString> youtube::detail::findMatchingLiveChatMessageID(
 
         const auto signedDifference =
             candidate.publishedAt.msecsTo(publishedAt);
-        const auto difference = signedDifference < 0 ? -signedDifference
-                                                      : signedDifference;
+        const auto difference =
+            signedDifference < 0 ? -signedDifference : signedDifference;
         if (difference > MATCH_WINDOW_MS)
         {
             continue;
@@ -1013,4 +1041,4 @@ std::optional<QString> youtube::detail::findMatchingLiveChatMessageID(
                                          : std::nullopt;
 }
 
-}
+}  // namespace chatterino

@@ -470,7 +470,6 @@ HighlightAlert processHighlights(KickMessageBuilder &builder,
 {
     if (getSettings()->isBlacklistedUser(builder->loginName))
     {
-
         return {};
     }
 
@@ -514,17 +513,18 @@ QStringView plural(QStringView pluralText, uint64_t n)
     return pluralText;
 }
 
-}
+}  // namespace
 
 namespace chatterino {
 
-KickMessageBuilder::KickMessageBuilder(SystemMessageTag ,
-                                       KickChannel *channel,
+KickMessageBuilder::KickMessageBuilder(SystemMessageTag, KickChannel *channel,
                                        const QDateTime &time)
     : channel_(channel)
 {
+    this->appendChannelName();
     this->emplace<TimestampElement>(time.time());
     this->message().flags.set(MessageFlag::System);
+    this->message().channelName = channel->getName();
     this->message().platform = MessagePlatform::Kick;
     this->message().serverReceivedTime = time;
 }
@@ -533,7 +533,9 @@ KickMessageBuilder::KickMessageBuilder(KickChannel *channel,
                                        const QDateTime &time)
     : channel_(channel)
 {
+    this->appendChannelName();
     this->emplace<TimestampElement>(time.time());
+    this->message().channelName = channel->getName();
     this->message().platform = MessagePlatform::Kick;
     this->message().serverReceivedTime = time;
 }
@@ -541,6 +543,7 @@ KickMessageBuilder::KickMessageBuilder(KickChannel *channel,
 KickMessageBuilder::KickMessageBuilder(KickChannel *channel)
     : channel_(channel)
 {
+    this->message().channelName = channel->getName();
     this->message().platform = MessagePlatform::Kick;
 }
 
@@ -555,7 +558,6 @@ std::pair<MessagePtrMut, HighlightAlert> KickMessageBuilder::makeChatMessage(
     auto identity = sender["identity"].toObject();
 
     KickMessageBuilder builder(kickChannel);
-    builder->channelName = kickChannel->getName();
     builder->id = id;
     builder->serverReceivedTime =
         QDateTime::fromString(createdAt, Qt::DateFormat::ISODate).toLocalTime();
@@ -573,8 +575,8 @@ std::pair<MessagePtrMut, HighlightAlert> KickMessageBuilder::makeChatMessage(
     builder.appendChannelName();
 
     builder.emplace<TimestampElement>(builder->serverReceivedTime.time());
-    builder.emplace<TwitchModerationElement>(
-        true, false, false, kickChannel->weakFromThis());
+    builder.emplace<TwitchModerationElement>(true, false, false,
+                                             kickChannel->weakFromThis());
 
     appendKickV2Badges(builder, identity["badges_v2"].toArray());
     appendKickBadges(builder, identity["badges"].toArray());
@@ -970,8 +972,13 @@ MessagePtrMut KickMessageBuilder::makeKicksGiftedMessage(KickChannel *channel,
         builder.appendOrEmplaceText(u"Gifted"_s, MessageColor::Text);
         text += QStringLiteral("Gifted ");
     }
-    builder.emplace<TextElement>(giftName, MessageElementFlag::Text,
-                                 MessageColor::Text, FontStyle::ChatMediumBold);
+    if (!giftName.isEmpty())
+    {
+        builder.emplace<TextElement>(giftName, MessageElementFlag::Text,
+                                     MessageColor::Text,
+                                     FontStyle::ChatMediumBold);
+        text += giftName % u' ';
+    }
     QString kickInfo =
         '(' % localizeNumbers(giftAmount) % plural(u" Kicks", giftAmount) % ')';
     builder.appendOrEmplaceText(kickInfo, MessageColor::Text);
@@ -1089,4 +1096,4 @@ void KickMessageBuilder::appendMentionedUser(const QString &username,
     }
 }
 
-}
+}  // namespace chatterino

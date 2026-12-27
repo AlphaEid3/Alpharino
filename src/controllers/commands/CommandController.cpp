@@ -7,6 +7,7 @@
 #include "Application.hpp"
 #include "common/Channel.hpp"
 #include "controllers/accounts/AccountController.hpp"
+#include "controllers/commands/builtin/Baseline.hpp"
 #include "controllers/commands/builtin/chatterino/Debugging.hpp"
 #include "controllers/commands/builtin/kick/KickRawEvent.hpp"
 #include "controllers/commands/builtin/Misc.hpp"
@@ -20,8 +21,8 @@
 #include "controllers/commands/builtin/twitch/ChatSettings.hpp"
 #include "controllers/commands/builtin/twitch/Chatters.hpp"
 #include "controllers/commands/builtin/twitch/DeleteMessages.hpp"
-#include "controllers/commands/builtin/twitch/GetModerators.hpp"
 #include "controllers/commands/builtin/twitch/GetFounders.hpp"
+#include "controllers/commands/builtin/twitch/GetModerators.hpp"
 #include "controllers/commands/builtin/twitch/GetVIPs.hpp"
 #include "controllers/commands/builtin/twitch/LowTrust.hpp"
 #include "controllers/commands/builtin/twitch/ModVipActions.hpp"
@@ -535,6 +536,8 @@ CommandController::CommandController(const Paths &paths)
     this->registerCommand("/vanity", &commands::vanity);
     this->registerCommand("/selfbot", &commands::selfbot);
 
+    this->registerCommand("/baseline", &commands::baseline);
+
     this->registerCommand("/rewardrequests", &commands::rewardRequests);
     this->registerCommand("/requests", &commands::rewardRequests, false);
     this->registerCommand("/unbanrequests", &commands::unbanRequests);
@@ -742,12 +745,13 @@ CommandController::CommandController(const Paths &paths)
             s.requestSave();
 
             ctx.channel->addSystemMessage(
-                enabling ? (s.botBadgeOverrideAllAccounts.getValue()
-                                ? QStringLiteral(
-                                      "Bot mode enabled for all accounts.")
-                                : QStringLiteral(
-                                      "Bot mode enabled for the bot account only."))
-                         : QStringLiteral("Bot mode disabled."));
+                enabling
+                    ? (s.botBadgeOverrideAllAccounts.getValue()
+                           ? QStringLiteral(
+                                 "Bot mode enabled for all accounts.")
+                           : QStringLiteral(
+                                 "Bot mode enabled for the bot account only."))
+                    : QStringLiteral("Bot mode disabled."));
             return "";
         }
 
@@ -778,10 +782,9 @@ CommandController::CommandController(const Paths &paths)
             settings.sendMessageAsWarnings = enabled;
             settings.requestSave();
             ctx.channel->addSystemMessage(
-                enabled
-                    ? QStringLiteral(
-                          "Warning chat enabled in channels you moderate.")
-                    : QStringLiteral("Warning chat disabled."));
+                enabled ? QStringLiteral(
+                              "Warning chat enabled in channels you moderate.")
+                        : QStringLiteral("Warning chat disabled."));
             return "";
         });
 }

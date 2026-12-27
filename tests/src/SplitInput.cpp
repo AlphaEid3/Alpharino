@@ -34,8 +34,8 @@ class TestableSplitInput : public SplitInput
 {
 public:
     using SplitInput::SplitInput;
-    using SplitInput::updateActionRowCompactness;
     using SplitInput::ui_;
+    using SplitInput::updateActionRowCompactness;
 };
 
 class MockApplication : public mock::BaseApplication
@@ -197,7 +197,7 @@ TEST(SplitInputTest, ChannelPointsChromeStaysCompact)
     EXPECT_EQ(input.ui_.channelPointsLabel->font().pointSizeF(),
               input.ui_.textEditLength->font().pointSizeF());
     EXPECT_EQ(input.ui_.channelPointsLabel->toolTip(),
-              QString("Channel Points (click to refresh)"));
+              QString("Channel Points (click to open rewards)"));
     EXPECT_FALSE(input.ui_.channelPointsLabel->isVisible());
 }
 
@@ -220,6 +220,7 @@ TEST(SplitInputTest, StatusLabelsReserveTextWidth)
     input.setSendWaitStatus({});
     input.updateActionRowCompactness();
 
-    EXPECT_EQ(input.ui_.textEditLength->minimumWidth(), 0);
+    // room for three digits stays reserved so typing doesn't move the row
+    EXPECT_GT(input.ui_.textEditLength->minimumWidth(), 0);
     EXPECT_EQ(input.ui_.sendWaitStatus->minimumWidth(), 0);
 }

@@ -292,15 +292,23 @@ public:
     bool canSendMessage() const override;
     bool isAnonymous() const;
     bool isReadingAnonymously() const;
+    void watchActivityFollows(bool watch);
+    bool acceptActivityFollow(const QString &moderator,
+                              const QString &messageID);
     void sendMessage(const QString &message) override;
     bool sendMessageViaIrc(const QString &message, int duplicateNonce = 0);
     bool sendSpamMessageViaHelix(
         const QString &message, int duplicateNonce,
         std::function<void(bool sent, QString error)> callback);
-    bool trySendMessageViaHelixForPin(const QString &message, int durationSeconds);
+    bool trySendMessageViaHelixForPin(const QString &message,
+                                      int durationSeconds);
     void showBotBadgeSetup();
     void sendBotMessage(const QString &message);
     void sendReply(const QString &message, const QString &replyId);
+    /// Sends as `account` when it is a different logged-in user. Otherwise
+    /// this uses the normal send path. `replyId` may be empty.
+    void sendAsAccount(const QString &message, const QString &replyId,
+                       const std::shared_ptr<TwitchAccount> &account);
     bool isMod() const override;
     std::uint64_t moderatorStatusRevision() const;
     bool isLeadMod() const;
@@ -311,7 +319,8 @@ public:
 
     void setKnownModeratorStatus(const QString &login, bool moderator,
                                  const QDateTime &changedAt);
-    std::optional<ModeratorStatus> knownModeratorStatus(const QString &login) const;
+    std::optional<ModeratorStatus> knownModeratorStatus(
+        const QString &login) const;
     bool isVip() const;
     bool isStaff() const;
     bool isFollowing() const;
@@ -338,12 +347,14 @@ public:
     bool isLive() const override;
     bool isRerun() const override;
     QString roomId() const;
-    void markMonitoredMessage(const QString &messageId, const QString &description);
+    void markMonitoredMessage(const QString &messageId,
+                              const QString &description);
     void applyMonitoredStatus(const MessagePtrMut &message) const;
     std::shared_ptr<ChannelAvatarSource> channelAvatar() const;
     SharedAccessGuard<const RoomModes> accessRoomModes() const;
     SharedAccessGuard<const StreamStatus> accessStreamStatus() const;
-    SharedAccessGuard<const std::optional<PinnedMessage>> accessPinnedMessage() const;
+    SharedAccessGuard<const std::optional<PinnedMessage>> accessPinnedMessage()
+        const;
     void setPinnedMessage(std::optional<PinnedMessage> pin);
     void refreshPinnedMessage();
     void refreshPinnedMessageIfStale();
@@ -361,7 +372,8 @@ public:
     void handlePinnedChatUpdate(const QJsonObject &data);
 
     // Predictions & Points
-    SharedAccessGuard<const std::optional<PredictionEvent>> accessPrediction() const;
+    SharedAccessGuard<const std::optional<PredictionEvent>> accessPrediction()
+        const;
     void setActivePrediction(std::optional<PredictionEvent> prediction);
     void handlePredictionUpdate(const QJsonObject &data);
     void handleUserPointsUpdate(const QJsonObject &payload);
@@ -411,6 +423,10 @@ public:
     void refreshBTTVChannelEmotes(bool manualRefresh);
     void refreshFFZChannelEmotes(bool manualRefresh);
     void refreshSevenTVChannelEmotes(bool manualRefresh);
+
+    /// History and third-party emote loads postponed while this channel was
+    /// open on a background tab.
+    void flushDeferredStartupLoads();
 
     void setBttvEmotes(std::shared_ptr<const EmoteMap> &&map);
     void setFfzEmotes(std::shared_ptr<const EmoteMap> &&map);
@@ -630,8 +646,7 @@ private:
     {
         auto expected = generation;
         this->expectedReconnectToken_.compare_exchange_strong(
-            expected, 0, std::memory_order_acq_rel,
-            std::memory_order_acquire);
+            expected, 0, std::memory_order_acq_rel, std::memory_order_acquire);
     }
 
     struct QueuedRedemption {
@@ -642,12 +657,17 @@ private:
 
     bool anonymous_ = false;
     bool anonymousFallback_ = false;
+    bool startupLoadsDeferred_ = false;
+    std::uint64_t startupLoadGeneration_ = 0;
     void setAnonymousFallback(bool enabled);
     std::shared_ptr<ChannelAvatarSource> channelAvatar_;
 
+    void refreshActivityFollows();
     void refreshPubSub();
     void refreshBadges();
     void refreshCheerEmotes();
+    bool shouldDeferHiddenStartupLoads() const;
+    void deferStartupLoads();
     void loadRecentMessages();
     void loadRecentMessagesReconnect();
     void cleanUpReplyThreads();
@@ -807,6 +827,10 @@ protected:
     Atomic<std::shared_ptr<const EmoteMap>> bttvEmotes_;
     Atomic<std::shared_ptr<const EmoteMap>> ffzEmotes_;
     Atomic<std::shared_ptr<const EmoteMap>> seventvEmotes_;
+    // Bumped when a refresh starts so a slower older load cannot overwrite it.
+    std::uint64_t bttvEmoteEpoch_{0};
+    std::uint64_t ffzEmoteEpoch_{0};
+    std::uint64_t seventvEmoteEpoch_{0};
     Atomic<std::optional<EmotePtr>> ffzCustomModBadge_;
     Atomic<std::optional<EmotePtr>> ffzCustomVipBadge_;
 
@@ -822,13 +846,13 @@ private:
     UniqueAccess<std::map<QString, std::map<QString, EmotePtr>>>
         badgeSets_;  // "subscribers": { "0": ... "3": ... "6": ...
     UniqueAccess<CurrentUserBadgeState> currentUserBadges_;
-    UniqueAccess<std::vector<std::shared_ptr<const CheerEmoteSet>>> cheerEmoteSets_;
+    UniqueAccess<std::vector<std::shared_ptr<const CheerEmoteSet>>>
+        cheerEmoteSets_;
     UniqueAccess<std::map<QString, ChannelPointReward>> channelPointRewards_;
     boost::circular_buffer_space_optimized<QueuedRedemption>
         waitingRedemptions_{MAX_QUEUED_REDEMPTIONS};
     boost::circular_buffer_space_optimized<QString>
-        recentChannelPointRedemptions_{
-            MAX_RECENT_CHANNEL_POINT_REDEMPTIONS};
+        recentChannelPointRedemptions_{MAX_RECENT_CHANNEL_POINT_REDEMPTIONS};
 
     bool mod_ = false;
     std::uint64_t moderatorStatusRevision_ = 0;
@@ -922,7 +946,13 @@ private:
 
     pajlada::Signals::SignalHolder signalHolder_;
 
+    int activityFollowWatchers_ = 0;
+    QString activityModerator_;
+    QCache<QString, bool> recentFollows_{2048};
+    eventsub::SubscriptionHandle activityFollowHandle_;
     eventsub::SubscriptionHandle eventSubChannelModerateHandle;
+    eventsub::SubscriptionHandle eventSubUnbanRequestCreateHandle;
+    eventsub::SubscriptionHandle eventSubUnbanRequestResolveHandle;
     eventsub::SubscriptionHandle eventSubAutomodMessageHoldHandle;
     eventsub::SubscriptionHandle eventSubAutomodMessageUpdateHandle;
     eventsub::SubscriptionHandle eventSubSuspiciousUserMessageHandle;

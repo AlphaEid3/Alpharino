@@ -361,7 +361,6 @@ struct HelixChatSettings {
 };
 
 struct HelixVip {
-
     QString userId;
 
     QString userName;
@@ -650,7 +649,6 @@ struct HelixSharedChatSession {
 };
 
 struct HelixStartCommercialResponse {
-
     int length;
 
     QString message;
@@ -667,7 +665,6 @@ struct HelixStartCommercialResponse {
 };
 
 struct HelixShieldModeStatus {
-
     bool isActive;
 
     QString moderatorID;
@@ -691,7 +688,6 @@ struct HelixShieldModeStatus {
 };
 
 struct HelixError {
-
     QString error;
 
     int status;
@@ -1050,6 +1046,22 @@ public:
         ResultCallback<std::optional<HelixFollowedChannel>> successCallback,
         FailureCallback<QString> failureCallback) = 0;
 
+    /// https://dev.twitch.tv/docs/api/reference/#get-followed-channels
+    virtual void getFollowedChannels(
+        QString userID,
+        const ResultCallback<std::vector<HelixFollowedChannel>,
+                             HelixPaginationState> &pageCallback,
+        const FailureCallback<QString> &failureCallback,
+        CancellationToken &&token) = 0;
+
+    /// https://dev.twitch.tv/docs/api/reference/#get-followed-streams
+    virtual void getFollowedStreams(
+        QString userID,
+        const ResultCallback<std::vector<HelixStream>, HelixPaginationState>
+            &pageCallback,
+        const FailureCallback<QString> &failureCallback,
+        CancellationToken &&token) = 0;
+
     virtual void createPoll(QString broadcasterID, QString title,
                             QStringList choices, std::chrono::seconds duration,
                             int pointsPerVote, ResultCallback<> successCallback,
@@ -1125,7 +1137,6 @@ public:
     virtual void update(QString clientId, QString oauthToken) = 0;
 
 protected:
-
     virtual void updateChatSettings(
         QString broadcasterID, QString moderatorID, QJsonObject json,
         ResultCallback<HelixChatSettings> successCallback,
@@ -1136,7 +1147,6 @@ protected:
 class Helix final : public IHelix
 {
 public:
-
     void fetchUsers(QStringList userIds, QStringList userLogins,
                     ResultCallback<std::vector<HelixUser>> successCallback,
                     HelixFailureCallback failureCallback) final;
@@ -1413,6 +1423,20 @@ public:
         ResultCallback<std::optional<HelixFollowedChannel>> successCallback,
         FailureCallback<QString> failureCallback) final;
 
+    void getFollowedChannels(
+        QString userID,
+        const ResultCallback<std::vector<HelixFollowedChannel>,
+                             HelixPaginationState> &pageCallback,
+        const FailureCallback<QString> &failureCallback,
+        CancellationToken &&token) final;
+
+    void getFollowedStreams(
+        QString userID,
+        const ResultCallback<std::vector<HelixStream>, HelixPaginationState>
+            &pageCallback,
+        const FailureCallback<QString> &failureCallback,
+        CancellationToken &&token) final;
+
     void createPoll(QString broadcasterID, QString title, QStringList choices,
                     std::chrono::seconds duration, int pointsPerVote,
                     ResultCallback<> successCallback,
@@ -1486,7 +1510,6 @@ public:
     static void initialize();
 
 protected:
-
     void updateChatSettings(
         QString broadcasterID, QString moderatorID, QJsonObject json,
         ResultCallback<HelixChatSettings> successCallback,
@@ -1541,4 +1564,4 @@ void initializeHelix(IHelix *_instance);
 
 IHelix *getHelix();
 
-}
+}  // namespace chatterino

@@ -231,6 +231,9 @@ void removeLastQS(QString &str);
 void writeProviderEmotesCache(const QString &id, const QString &provider,
                               const QByteArray &bytes);
 
+/// Queues a read of the cached provider response. Returns true when a cache
+/// file exists. The callback then runs on a worker thread, not the GUI thread,
+/// and must not touch widgets.
 bool readProviderEmotesCache(
     const QString &id, const QString &provider,
     const std::function<void(QJsonDocument)> &callback);

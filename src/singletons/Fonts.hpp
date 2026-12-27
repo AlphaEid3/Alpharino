@@ -60,6 +60,8 @@ public:
 
     QFont getFont(FontStyle type, float scale);
     QFontMetricsF getFontMetrics(FontStyle type, float scale);
+    /// Load the chat fonts and their glyph cache before the first message.
+    void warmUp(float scale);
 
     const FontAlignmentMetrics &getUsernameAlignmentMetrics(float scale);
 
@@ -99,4 +101,4 @@ private:
     pajlada::Signals::SignalHolder themeConnections_;
 };
 
-}
+}  // namespace chatterino

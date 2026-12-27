@@ -29,7 +29,7 @@ namespace seventv::eventapi {
 struct EmoteAddDispatch;
 struct EmoteUpdateDispatch;
 struct EmoteRemoveDispatch;
-}
+}  // namespace seventv::eventapi
 
 enum class SeventvActiveEmoteFlag : std::int64_t {
     None = 0LL,
@@ -137,9 +137,10 @@ public:
 
 private:
     Atomic<std::shared_ptr<const EmoteMap>> global_;
+    std::uint64_t loadEpoch_{0};
 
     std::vector<std::unique_ptr<pajlada::Signals::ScopedConnection>>
         managedConnections;
 };
 
-}
+}  // namespace chatterino

@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -34,7 +35,7 @@ EmoteMap parseGlobalEmotes(const QJsonArray &jsonEmotes,
 EmoteMap parseChannelEmotes(const QJsonObject &jsonRoot,
                             const QString &channelDisplayName);
 
-}
+}  // namespace bttv::detail
 
 class BttvEmotes final
 {
@@ -72,9 +73,10 @@ public:
 
 private:
     Atomic<std::shared_ptr<const EmoteMap>> global_;
+    std::uint64_t loadEpoch_{0};
 
     std::vector<std::unique_ptr<pajlada::Signals::ScopedConnection>>
         managedConnections;
 };
 
-}
+}  // namespace chatterino

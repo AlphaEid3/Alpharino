@@ -97,8 +97,7 @@ struct Message {
         IOS,
         Abnormal,
     };
-    static QString clientDetectionStatusToString(
-        ClientDetectionStatus status);
+    static QString clientDetectionStatusToString(ClientDetectionStatus status);
     static ClientDetectionStatus classifyClientNonce(const QString &nonce);
 
     uint32_t count = 1;
@@ -108,14 +107,17 @@ struct Message {
     MessagePlatform platform = MessagePlatform::AnyOrTwitch;
 
     std::vector<std::unique_ptr<MessageElement>> elements;
-    ClientDetectionStatus clientDetection =
-        ClientDetectionStatus::Unknown;
+    ClientDetectionStatus clientDetection = ClientDetectionStatus::Unknown;
 
     bool emoteOnly = false;
 
     ScrollbarHighlight getScrollBarHighlight() const;
     bool isHiddenByClientNonce() const;
     bool usesTwitchGigantifyPresentation() const;
+
+    bool isConnectionMessage() const;
+    // parseTime has no date, so this wraps around at midnight
+    qint64 msecsSinceParsed() const;
 
     QString getHeaderText() const;
 
@@ -134,4 +136,4 @@ struct Message {
     }
 };
 
-}
+}  // namespace chatterino

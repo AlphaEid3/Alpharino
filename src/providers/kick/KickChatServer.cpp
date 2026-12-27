@@ -11,6 +11,7 @@
 #include "providers/kick/KickMessageBuilder.hpp"
 #include "providers/seventv/eventapi/Dispatch.hpp"
 #include "providers/seventv/SeventvEventAPI.hpp"
+#include "providers/twitch/ActivityFeed.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "singletons/Settings.hpp"
 #include "util/BoostJsonWrap.hpp"
@@ -26,7 +27,7 @@ namespace {
 using namespace Qt::Literals::StringLiterals;
 
 template <typename T>
-T stringSwitch(std::string_view )
+T stringSwitch(std::string_view)
 {
     return {};
 }
@@ -42,7 +43,7 @@ T stringSwitch(std::string_view provided, std::string_view match, T &&value,
     return stringSwitch<T>(provided, std::forward<decltype(rest)>(rest)...);
 }
 
-}
+}  // namespace
 
 namespace chatterino {
 
@@ -71,7 +72,7 @@ void appendRecordedKickEvent(KickChannel *channel, const MessagePtr &message,
         });
 }
 
-}
+}  // namespace
 
 KickChatServer::KickChatServer()
     : liveController_(*this)
@@ -215,23 +216,20 @@ bool KickChatServer::onAppEvent(uint64_t roomID, uint64_t channelID,
 {
     using Fn = void (KickChatServer::*)(KickChannel *, BoostJsonObject);
     auto fn = stringSwitch<Fn>(
-        event,
-        "ChatMessageEvent", &KickChatServer::onChatMessage,
+        event, "ChatMessageEvent", &KickChatServer::onChatMessage,
         "MessageDeletedEvent", &KickChatServer::onMessageDeleted,
         "ChatroomClearEvent", &KickChatServer::onChatroomClear,
-        "UserBannedEvent", &KickChatServer::onUserBanned,
-        "UserUnbannedEvent", &KickChatServer::onUserUnbanned,
-        "SubscriptionEvent", &KickChatServer::onSubscriptionEvent,
-        "GiftedSubscriptionsEvent",
-        &KickChatServer::onGiftedSubscriptionEvent,
-        "PinnedMessageCreatedEvent",
+        "UserBannedEvent", &KickChatServer::onUserBanned, "UserUnbannedEvent",
+        &KickChatServer::onUserUnbanned, "SubscriptionEvent",
+        &KickChatServer::onSubscriptionEvent, "GiftedSubscriptionsEvent",
+        &KickChatServer::onGiftedSubscriptionEvent, "PinnedMessageCreatedEvent",
         &KickChatServer::onPinnedMessageCreatedEvent,
         "PinnedMessageDeletedEvent",
-        &KickChatServer::onPinnedMessageDeletedEvent,
-        "RewardRedeemedEvent", &KickChatServer::onRewardRedeemedEvent,
-        "KicksGifted", &KickChatServer::onKicksGiftedEvent,
-        "StreamHostEvent", &KickChatServer::onStreamHostEvent,
-        "ChatroomUpdatedEvent", &KickChatServer::onChatroomUpdatedEvent,
+        &KickChatServer::onPinnedMessageDeletedEvent, "RewardRedeemedEvent",
+        &KickChatServer::onRewardRedeemedEvent, "KicksGifted",
+        &KickChatServer::onKicksGiftedEvent, "StreamHostEvent",
+        &KickChatServer::onStreamHostEvent, "ChatroomUpdatedEvent",
+        &KickChatServer::onChatroomUpdatedEvent,
 
         "KicksLeaderboardUpdated", &KickChatServer::onKnownIgnoredMessage,
         "GiftsLeaderboardUpdated", &KickChatServer::onKnownIgnoredMessage,
@@ -243,8 +241,7 @@ bool KickChatServer::onAppEvent(uint64_t roomID, uint64_t channelID,
 
         "StreamHostedEvent", &KickChatServer::onKnownIgnoredMessage,
 
-        "ChatMessageSentEvent", &KickChatServer::onKnownIgnoredMessage
-    );
+        "ChatMessageSentEvent", &KickChatServer::onKnownIgnoredMessage);
 
     if (!fn)
     {
@@ -291,7 +288,6 @@ void KickChatServer::onChatMessage(KickChannel *channel, BoostJsonObject data)
 
         if (highlighted && showInMentions)
         {
-
             getApp()->getTwitch()->getMentionsChannel()->addMessage(
                 msg, MessageContext::Original);
         }
@@ -373,9 +369,9 @@ void KickChatServer::onMessageDeleted(KickChannel *channel,
 {
     auto messageID = data["message"]["id"].toQString();
     recording::publicEvent(*channel, {{"kind", "messageDeleted"},
-                                     {"id", "delete:" + messageID},
-                                     {"targetMessageId", messageID},
-                                     {"text", "Message deleted"}});
+                                      {"id", "delete:" + messageID},
+                                      {"targetMessageId", messageID},
+                                      {"text", "Message deleted"}});
     auto msg = channel->findMessageByID(messageID);
     if (!msg)
     {
@@ -390,8 +386,7 @@ void KickChatServer::onMessageDeleted(KickChannel *channel,
     }
 }
 
-void KickChatServer::onChatroomClear(KickChannel *channel,
-                                     BoostJsonObject )
+void KickChatServer::onChatroomClear(KickChannel *channel, BoostJsonObject)
 {
     recording::publicEvent(*channel,
                            {{"kind", "chatCleared"}, {"text", "Chat cleared"}});
@@ -412,7 +407,7 @@ void KickChatServer::onPinnedMessageCreatedEvent(KickChannel *channel,
 }
 
 void KickChatServer::onPinnedMessageDeletedEvent(KickChannel *channel,
-                                                 BoostJsonObject )
+                                                 BoostJsonObject)
 {
     channel->addSystemMessage(u"The pinned message was unpinned."_s);
     recording::publicEvent(
@@ -422,9 +417,10 @@ void KickChatServer::onPinnedMessageDeletedEvent(KickChannel *channel,
 void KickChatServer::onStreamHostEvent(KickChannel *channel,
                                        BoostJsonObject data)
 {
-    appendRecordedKickEvent(channel,
-                            KickMessageBuilder::makeHostMessage(channel, data),
-                            {{"kind", "streamHosted"}});
+    auto msg = KickMessageBuilder::makeHostMessage(channel, data);
+    appendRecordedKickEvent(channel, msg, {{"kind", "streamHosted"}});
+    activityfeed::addPlatformEvent(*channel, msg,
+                                   activityfeed::EventType::Raid);
 }
 
 void KickChatServer::onSubscriptionEvent(KickChannel *channel,
@@ -445,6 +441,8 @@ void KickChatServer::onSubscriptionEvent(KickChannel *channel,
         channel, second,
         {{"kind", "subscription"},
          {"months", static_cast<qint64>(data["months"].toInt64())}});
+    activityfeed::addPlatformEvent(*channel, second,
+                                   activityfeed::EventType::Sub);
 }
 
 void KickChatServer::onGiftedSubscriptionEvent(KickChannel *channel,
@@ -460,6 +458,8 @@ void KickChatServer::onGiftedSubscriptionEvent(KickChannel *channel,
               static_cast<double>(data["gifted_usernames"].toArray().size())},
              {"totalGifts",
               static_cast<double>(data["gifter_total"].toUint64())}});
+        activityfeed::addPlatformEvent(*channel, msg,
+                                       activityfeed::EventType::GiftSub);
     }
 }
 
@@ -476,6 +476,8 @@ void KickChatServer::onRewardRedeemedEvent(KickChannel *channel,
              {"reward", data["reward_title"].toQString()},
              {"userInput", input}},
             msg->messageText + (input.isEmpty() ? QString{} : ": " + input));
+        activityfeed::addPlatformEvent(*channel, msg,
+                                       activityfeed::EventType::Redemption);
     }
 }
 
@@ -493,6 +495,9 @@ void KickChatServer::onKicksGiftedEvent(KickChannel *channel,
              {"kicks", static_cast<double>(data["gift"]["amount"].toUint64())},
              {"userInput", input}},
             msg->messageText + (input.isEmpty() ? QString{} : ": " + input));
+        activityfeed::addPlatformEvent(
+            *channel, msg, activityfeed::EventType::Paid,
+            static_cast<double>(data["gift"]["amount"].toUint64()));
     }
 }
 
@@ -552,10 +557,8 @@ void KickChatServer::onChatroomUpdatedEvent(KickChannel *channel,
     channel->updateRoomModes(newMode);
 }
 
-void KickChatServer::onKnownIgnoredMessage(KickChannel * ,
-                                           BoostJsonObject )
+void KickChatServer::onKnownIgnoredMessage(KickChannel *, BoostJsonObject)
 {
-
 }
 
 void KickChatServer::onJoin(uint64_t roomID) const
@@ -566,7 +569,7 @@ void KickChatServer::onJoin(uint64_t roomID) const
         qCWarning(chatterinoKick) << "No channel found for room" << roomID;
         return;
     }
-    existing->addSystemMessage("joined");
+    existing->addSystemMessage("joined", MessageFlag::ConnectionNotice);
     recording::publicEvent(*existing,
                            {{"kind", "connected"}, {"text", "Chat connected"}});
 }
@@ -710,4 +713,4 @@ void KickChatServer::initializeSeventvEventApi(SeventvEventAPI *api)
         });
 }
 
-}
+}  // namespace chatterino

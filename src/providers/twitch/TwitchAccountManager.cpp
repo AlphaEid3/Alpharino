@@ -53,7 +53,7 @@ QString missingScopes(const QJsonArray &scopesArray)
     return missingList;
 }
 
-}
+}  // namespace
 
 namespace chatterino {
 
@@ -102,6 +102,13 @@ void TwitchAccountManager::validateCurrentAccount(const QString &eventSubUserID)
                 return;
             }
 
+            this->validatedScopes_.clear();
+            for (const auto &scope : json["scopes"_L1].toArray())
+            {
+                this->validatedScopes_.push_back(scope.toString());
+            }
+            this->scopesKnown_ = true;
+
             const auto login = json["login"_L1].toString();
             if (!login.isEmpty() &&
                 login.compare(account->getUserName(), Qt::CaseInsensitive) != 0)
@@ -147,6 +154,8 @@ void TwitchAccountManager::validateCurrentAccount(const QString &eventSubUserID)
             }
             if (res.status() == 401)
             {
+                this->validatedScopes_.clear();
+                this->scopesKnown_ = false;
                 this->loginExpired.invoke();
                 this->showAccountWarning(
                     u"Your Twitch login for %1 is no longer valid. "
@@ -170,6 +179,16 @@ void TwitchAccountManager::validateCurrentAccount(const QString &eventSubUserID)
             }
         })
         .execute();
+}
+
+bool TwitchAccountManager::validatedScopesKnown() const
+{
+    return this->scopesKnown_;
+}
+
+bool TwitchAccountManager::currentTokenHasScope(const QString &scope) const
+{
+    return this->validatedScopes_.contains(scope);
 }
 
 void TwitchAccountManager::showAccountWarning(const QString &text,
@@ -266,6 +285,9 @@ const std::vector<QStringView> AUTH_SCOPES{
 
     u"moderator:manage:blocked_terms",
 
+    // Twitch accepts this scope for listing, resolving, and the unban-request
+    // EventSub topics. moderator:read:unban_requests is only an alternate
+    // view-only scope, so requiring it warns accounts that already work.
     u"moderator:manage:unban_requests",
 
     u"moderator:read:moderators",
@@ -392,7 +414,6 @@ void TwitchAccountManager::reloadUsers()
             case AddUserResponse::UserAlreadyExists: {
                 qCDebug(chatterinoTwitch)
                     << "User" << userData.username << "already exists";
-
             }
             break;
             case AddUserResponse::UserValuesUpdated: {
@@ -477,7 +498,6 @@ bool TwitchAccountManager::removeUser(TwitchAccount *account)
 
     if (account->getUserName() == this->currentUsername)
     {
-
         this->currentUsername = "";
     }
 
@@ -523,4 +543,4 @@ TwitchAccountManager::AddUserResponse TwitchAccountManager::addUser(
     return AddUserResponse::UserAdded;
 }
 
-}
+}  // namespace chatterino

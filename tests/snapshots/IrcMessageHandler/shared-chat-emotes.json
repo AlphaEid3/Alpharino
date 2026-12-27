@@ -23,7 +23,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -71,10 +71,10 @@
                     },
                     "flags": "BadgeSharedChannel",
                     "link": {
-                        "type": "None",
-                        "value": ""
+                        "type": "MuteSharedChatSource",
+                        "value": "141981764"
                     },
-                    "tooltip": "Shared Message from twitchdev",
+                    "tooltip": "Shared message from twitchdev. Click to hide messages from this channel in this split.",
                     "trailingSpace": true,
                     "type": "BadgeElement"
                 },

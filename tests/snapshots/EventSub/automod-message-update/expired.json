@@ -174,7 +174,7 @@
             ],
             "externalBadges": [
             ],
-            "flags": "Disabled|PubSub|AutoMod|AutoModOffendingMessageHeader|EventSub|ModerationAction",
+            "flags": "PubSub|AutoMod|AutoModOffendingMessageHeader|EventSub|ModerationAction",
             "frozen": true,
             "id": "automod_19d067ff-89b5-4790-a720-97599894eb6b",
             "localizedName": "",
@@ -212,7 +212,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -250,7 +250,7 @@
                 {
                     "color": "Text",
                     "fallbackColor": "Text",
-                    "flags": "Text|Mention",
+                    "flags": "Text|Username|Mention",
                     "link": {
                         "type": "None",
                         "value": ""

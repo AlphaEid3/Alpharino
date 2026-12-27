@@ -93,7 +93,7 @@ void addKeyboardModifierSetting(GeneralPageView &layout, const QString &title,
         },
         false);
 }
-}
+}  // namespace
 
 namespace chatterino {
 
@@ -229,7 +229,6 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                 }
                 else
                 {
-
                     return NotebookTabLocation::Top;
                 }
             },
@@ -356,6 +355,19 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         ->setTooltip("Shows a red dot in the top right corner of a tab to "
                      "indicate one of the channels in the tab is live.")
         ->addTo(layout);
+    SettingWidget::checkbox("Show when a chat suddenly gets busy",
+                            s.hotChatIndicator)
+        ->setTooltip(
+            "A small glow appears on a tab when that channel's messages jump "
+            "well above its recent pace. It clears when you open the tab or "
+            "the burst ends.")
+        ->addTo(layout);
+    SettingWidget::intInput("Busy-chat sensitivity", s.hotChatSensitivity,
+                            {.min = 1, .max = 10})
+        ->setTooltip("1 reacts only to large spikes. 10 reacts to smaller "
+                     "ones. 5 is the default.")
+        ->conditionallyEnabledBy(s.hotChatIndicator)
+        ->addTo(layout);
 
     layout.addTitle("Chat");
 
@@ -436,6 +448,15 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                      "send in a Twitch channel again if the channel is in slow "
                      "mode or if you have been timed out")
         ->addKeywords({"slowmode", "timeout"})
+        ->addTo(layout);
+
+    SettingWidget::lineEdit("Local blocked terms", s.localBlockedTerms,
+                            "comma or newline separated")
+        ->setTooltip(
+            "Before a message is sent, warn if it contains one of these "
+            "terms. Press Enter again to send it anyway. In Twitch channels "
+            "you moderate, the channel's blocked terms are included too.")
+        ->addKeywords({"automod", "blocked", "ban words"})
         ->addTo(layout);
 
     SettingWidget::checkbox("Allow sending duplicate messages",
@@ -799,6 +820,11 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         ->setTooltip("Prevent potentially explicit avatars from showing.")
         ->addTo(layout);
 
+    SettingWidget::checkbox("Hide usercard banners",
+                            s.streamerModeHideUsercardBanners)
+        ->setTooltip("Prevent potentially explicit banners from showing.")
+        ->addTo(layout);
+
     SettingWidget::checkbox("Hide link thumbnails",
                             s.streamerModeHideLinkThumbnails)
         ->setTooltip("Prevent potentially explicit thumbnails from showing "
@@ -952,10 +978,19 @@ void GeneralPage::initLayout(GeneralPageView &layout)
     if (Version::instance().isSupportedOS())
     {
         layout.addDescription(
-            "You can receive updates earlier by ticking the box below. Report "
-            "issues <a href='https://chatterino.com/link/issues'>here</a>.");
+            "Windows builds are published on <a "
+            "href='https://github.com/AlphaEid3/Alpharino/releases'>GitHub "
+            "releases</a>. "
+            "Report issues <a "
+            "href='https://github.com/AlphaEid3/Alpharino/issues'>here</a>.");
 
         SettingWidget::checkbox("Receive beta updates", s.betaUpdates)
+            ->addTo(layout);
+        SettingWidget::checkbox("Automatically check for Alpharino updates",
+                                s.alpharinoAutomaticUpdates)
+            ->setTooltip(
+                "Look for a newer Alpharino build about 30 seconds after "
+                "startup, and at most once every 6 hours.")
             ->addTo(layout);
     }
     else
@@ -1071,16 +1106,18 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         "reduce bandwidth usage and to speed up loading.");
 
     auto *cachePathLabel = layout.addDescription("placeholder :D");
-    getSettings()->cachePath.connect([cachePathLabel](const auto &,
-                                                      auto) mutable {
-        QString newPath = getApp()->getPaths().cacheDirectory();
+    getSettings()->cachePath.connect(
+        [cachePathLabel](const auto &, auto) mutable {
+            QString newPath = getApp()->getPaths().cacheDirectory();
 
-        QString pathShortened = "Cache saved at <a href=\"file:///" + newPath +
-                                R"("><span style="color: white;">)" +
-                                shortenString(newPath, 50) + "</span></a>";
-        cachePathLabel->setText(pathShortened);
-        cachePathLabel->setToolTip(newPath);
-    }, this->managedConnections_);
+            QString pathShortened = "Cache saved at <a href=\"file:///" +
+                                    newPath +
+                                    R"("><span style="color: white;">)" +
+                                    shortenString(newPath, 50) + "</span></a>";
+            cachePathLabel->setText(pathShortened);
+            cachePathLabel->setToolTip(newPath);
+        },
+        this->managedConnections_);
 
     {
         auto *box = new QHBoxLayout;
@@ -1288,9 +1325,8 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                      "while this is off.")
         ->addTo(layout);
     SettingWidget::checkbox("Bluzyrino", s.showBadgesBluzyrino)
-        ->setTooltip(
-            "Applies to everyone's badges on this device. Manage your "
-            "own badge visibility in Vanity.")
+        ->setTooltip("Applies to everyone's badges on this device. Manage your "
+                     "own badge visibility in Vanity.")
         ->addTo(layout);
     SettingWidget::checkbox("Wydios", s.showBadgesWydios)
         ->addKeywords({"wydios", "wy"})
@@ -1424,8 +1460,7 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         presetCombo->setCurrentIndex(-1);
 
         QPalette palette = presetCombo->palette();
-        palette.setColor(QPalette::PlaceholderText,
-                         QColor(255, 255, 255));
+        palette.setColor(QPalette::PlaceholderText, QColor(255, 255, 255));
         presetCombo->setPalette(palette);
         s.searchEnabled.connect(
             [presetCombo](bool value) {
@@ -1805,6 +1840,18 @@ void GeneralPage::initLayout(GeneralPageView &layout)
             "Sending messages still uses your logged in account.")
         ->addTo(layout);
 
+    SettingWidget::checkbox(
+        "Read chat over a second connection (smoother fast chats, requires "
+        "restart)",
+        s.twitchMirrorReadConnection)
+        ->setTooltip(
+            "Twitch sometimes holds back chat on one connection for half a "
+            "second or more, then sends it all at once. Reading over two extra "
+            "anonymous connections as well and showing whichever copy arrives "
+            "first removes most of those pauses. Only used with the "
+            "Authenticated read mode.")
+        ->addTo(layout);
+
     SettingWidget::checkbox("Connect anonymously when banned",
                             s.connectAnonymouslyWhenBanned)
         ->setTooltip("Keep reading chat after a ban. Turn this off or use "
@@ -1847,4 +1894,4 @@ void GeneralPage::onShow()
     getTheme()->reloadAvailableThemes();
 }
 
-}
+}  // namespace chatterino

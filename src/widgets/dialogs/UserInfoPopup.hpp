@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "singletons/Paths.hpp"
 #include "providers/twitch/TwitchNameHistory.hpp"
+#include "singletons/Paths.hpp"
 #include "widgets/BaseWindow.hpp"
 #include "widgets/DraggablePopup.hpp"
 
@@ -18,6 +18,7 @@
 #include <QSize>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include <chrono>
 #include <cstdint>
@@ -61,6 +62,7 @@ class ModeratorCommentsView;
 class UserBadgesView;
 class UserLogsView;
 class UserRolesView;
+class UsercardBanner;
 
 class UserInfoPopup final : public DraggablePopup
 {
@@ -76,8 +78,7 @@ public:
     void setData(const QString &name, const ChannelPtr &channel);
     void setData(const QString &name, const ChannelPtr &contextChannel,
                  const ChannelPtr &openingChannel);
-    void setYouTubeData(const MessagePtr &message,
-                        const YouTubeAuthor &author,
+    void setYouTubeData(const MessagePtr &message, const YouTubeAuthor &author,
                         const ChannelPtr &contextChannel,
                         const ChannelPtr &openingChannel);
     void setTikTokData(const TikTokAuthor &author,
@@ -103,6 +104,7 @@ private:
     void clearSevenTVAvatar();
     void updateSevenTVAvatarSize();
     void refreshAvatarVisibility();
+    void refreshBannerVisibility();
     void refreshCustomActions();
     void runCustomAction(const Command &command);
     BaseWidget *customActions_ = nullptr;
@@ -154,11 +156,22 @@ private:
     void maybeLoadMoreUsercardMessagesFromScroll();
     void fetchMoreUsercardMessages(int emptyPageSkipsLeft,
                                    bool enableLazyLoadOnSuccess);
+    void beginPublicLogFallback(int emptyPageSkipsLeft,
+                                bool enableLazyLoadOnSuccess);
+    void fetchPublicUsercardMessages(int emptyPageSkipsLeft,
+                                     bool enableLazyLoadOnSuccess);
+    void requestFirstChannelMessage();
+    void applyFirstChannelMessage(const QDateTime &at, const QString &text);
+    void noteModLogFirstMessage();
+    void refreshModerationHistoryLine();
+    void requestModLogCounts();
+    QString loadMoreMessagesTooltip(bool loading) const;
     void updateNotes();
     void refreshSevenTVUserButtonVisibility();
     void resetNameHistory();
     bool applyCachedNameHistory();
     void updateNameHistoryButton();
+    void refreshSeenNamesLabel();
     void showNameHistoryMenu();
     void openNameHistoryMenu(const QString &statusText = {});
     void requestNameHistory();
@@ -167,6 +180,7 @@ private:
     void loadTwitchFollowage(bool onlyIfChanged = false);
     void setFollowage(const QDateTime &followedAt);
     void updateUsercardColor();
+    void loadIvrBanner(const QString &bannerUrl);
     void applyIvrUserProfile(const IvrUserProfile &profile);
     void updateIdentityStripVisibility();
     void refreshIdentityBadges();
@@ -255,6 +269,9 @@ private:
     QString platformRoles_;
     MessagePtr identityMessageFallback_;
     uint64_t userDataRequestGeneration_ = 0;
+    uint64_t ivrBannerRequestGeneration_ = 0;
+    bool ivrBannerLoading_ = false;
+    QString ivrBannerUrl_;
     uint64_t followageRequestGeneration_ = 0;
     QStringList followageRequestKey_;
     bool twitchUserLookupFinished_ = false;
@@ -279,6 +296,32 @@ private:
     bool usercardMessagesHasNextPage_ = true;
     bool usercardMessagesLazyLoadEnabled_ = false;
     bool usercardMessagesAuthRequired_ = false;
+    enum class UsercardHistorySource {
+        ModLogs,
+        PublicLogs,
+    };
+    UsercardHistorySource usercardHistorySource_ =
+        UsercardHistorySource::ModLogs;
+    QString usercardMessagesTerminal_;
+    bool usercardModLogMessagesAdded_ = false;
+    struct UsercardLogMonth {
+        int year = 0;
+        int month = 0;
+    };
+    QVector<UsercardLogMonth> usercardPublicMonths_;
+    int usercardPublicMonthIndex_ = 0;
+    int usercardPublicOffset_ = 0;
+    bool usercardPublicMonthsReady_ = false;
+    QString usercardPublicLastEdge_;
+    int modLogTimeoutCount_ = -1;
+    int modLogBanCount_ = -1;
+    bool modLogCountsRequested_ = false;
+    bool historyRefreshQueued_ = false;
+    uint64_t firstMessageGeneration_ = 0;
+    bool firstMessageRequested_ = false;
+    bool firstMessageArchiveSettled_ = false;
+    QString firstMessageTriedUserId_;
+    QDateTime firstMessageAt_;
 
     QString kickUserSlug_;
     QPointer<QWidget> moderationReasonPopup_;
@@ -296,8 +339,7 @@ private:
         twitchUserStateConnection_;
     std::unique_ptr<pajlada::Signals::ScopedConnection>
         twitchTargetRoleConnection_;
-    std::unique_ptr<pajlada::Signals::ScopedConnection>
-        twitchRoomIdConnection_;
+    std::unique_ptr<pajlada::Signals::ScopedConnection> twitchRoomIdConnection_;
     std::unique_ptr<pajlada::Signals::ScopedConnection>
         youtubeModerationStateConnection_;
     std::unique_ptr<pajlada::Signals::ScopedConnection>
@@ -328,14 +370,18 @@ private:
         int localizedNameIndex = 0;
 
         Label *nameLabel = nullptr;
+        Label *previousNamesLabel = nullptr;
         LabelButton *nameHistoryButton = nullptr;
         Label *localizedNameLabel = nullptr;
         Label *bioLabel = nullptr;
         Label *pronounsLabel = nullptr;
         Label *followerCountLabel = nullptr;
         Label *createdDateLabel = nullptr;
+        Label *firstMessageLabel = nullptr;
+        Label *moderationHistoryLabel = nullptr;
         Label *userIDLabel = nullptr;
         QLabel *bannedAvatarLabel = nullptr;
+        UsercardBanner *ivrBanner = nullptr;
         QWidget *followageRow = nullptr;
         QLabel *followageIcon = nullptr;
         Label *followageLabel = nullptr;

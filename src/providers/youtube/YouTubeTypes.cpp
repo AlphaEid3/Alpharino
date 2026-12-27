@@ -1,6 +1,7 @@
 #include "providers/youtube/YouTubeTypes.hpp"
 
 #include <QJsonValue>
+#include <QRegularExpression>
 #include <QUrl>
 
 #include <algorithm>
@@ -51,9 +52,9 @@ QString normalizedMessageText(QStringView text)
     return text.toString().normalized(QString::NormalizationForm_C);
 }
 
-bool isRecentPendingMatch(
-    const YouTubePendingSend &pending, const QDateTime &publishedAt,
-    std::chrono::steady_clock::time_point now)
+bool isRecentPendingMatch(const YouTubePendingSend &pending,
+                          const QDateTime &publishedAt,
+                          std::chrono::steady_clock::time_point now)
 {
     if (publishedAt.isValid() && pending.sentAt.isValid())
     {
@@ -73,7 +74,7 @@ bool isRecentPendingMatch(
            now - pending.trackedAt <= YouTubePendingSendTracker::MATCH_WINDOW;
 }
 
-}
+}  // namespace
 
 namespace chatterino {
 
@@ -134,8 +135,8 @@ bool shouldJoinYouTubeMessageRuns(const YouTubeMessageRun &left,
     }
 
     const auto isRenderedCustomEmoji = [](const YouTubeMessageRun &run) {
-        return run.kind == YouTubeMessageRun::Kind::Emoji &&
-               run.customEmoji && !run.emojiImageUrl.isEmpty();
+        return run.kind == YouTubeMessageRun::Kind::Emoji && run.customEmoji &&
+               !run.emojiImageUrl.isEmpty();
     };
     if (left.kind == YouTubeMessageRun::Kind::Emoji ||
         right.kind == YouTubeMessageRun::Kind::Emoji)
@@ -231,8 +232,7 @@ std::optional<QString> YouTubePendingSendTracker::acknowledge(
 }
 
 std::optional<YouTubePendingSend> YouTubePendingSendTracker::takeMatching(
-    const YouTubeMessage &message,
-    std::chrono::steady_clock::time_point now)
+    const YouTubeMessage &message, std::chrono::steady_clock::time_point now)
 {
     if (message.kind != YouTubeMessageKind::Text ||
         message.liveChatId.isEmpty())
@@ -251,16 +251,14 @@ std::optional<YouTubePendingSend> YouTubePendingSendTracker::takeMatching(
             });
     }
 
-    if (pending == this->pending_.end() &&
-        !message.author.channelId.isEmpty())
+    if (pending == this->pending_.end() && !message.author.channelId.isEmpty())
     {
         const auto normalizedText = normalizedMessageText(message.text);
         pending = std::ranges::find_if(
             this->pending_,
             [&message, &normalizedText, now](const auto &candidate) {
                 return candidate.liveChatID == message.liveChatId &&
-                       candidate.author.channelId ==
-                           message.author.channelId &&
+                       candidate.author.channelId == message.author.channelId &&
                        candidate.text == normalizedText &&
                        isRecentPendingMatch(candidate, message.publishedAt,
                                             now);
@@ -313,8 +311,8 @@ std::optional<YouTubePendingSend> YouTubePendingSendTracker::takeByMessageID(
     return matched;
 }
 
-std::vector<QString>
-YouTubePendingSendTracker::unacknowledgedLocalMessageIDs() const
+std::vector<QString> YouTubePendingSendTracker::unacknowledgedLocalMessageIDs()
+    const
 {
     std::vector<QString> ids;
     ids.reserve(this->pending_.size());
@@ -338,13 +336,61 @@ std::size_t YouTubePendingSendTracker::size() const noexcept
     return this->pending_.size();
 }
 
+double YouTubeMessage::paidAmount() const
+{
+    if (this->amountMicros)
+    {
+        return static_cast<double>(*this->amountMicros) / 1000000;
+    }
+    static const QRegularExpression number(
+        QStringLiteral(R"(\p{Nd}+(?:[.,'\x{066B}\x{066C}\s]+\p{Nd}+)*)"));
+    const auto text = number.match(this->amountDisplayString).captured();
+    QString digits;
+    qsizetype decimal = -1;
+    bool arabicDecimal = false;
+    for (const auto c : text)
+    {
+        if (c.isDigit())
+        {
+            digits += QChar(u'0' + c.digitValue());
+        }
+        else if (c == u'.' || c == u',' || c == QChar(0x066B))
+        {
+            decimal = digits.size();
+            arabicDecimal = c == QChar(0x066B);
+        }
+    }
+    const auto places = decimal < 0 ? 0 : digits.size() - decimal;
+    static const QRegularExpression threeDecimals(
+        QStringLiteral(R"(\b(BHD|IQD|JOD|KWD|LYD|OMR|TND)\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (places > 0 &&
+        (arabicDecimal || places <= 2 ||
+         (places == 3 &&
+          threeDecimals.match(this->amountDisplayString).hasMatch())))
+    {
+        digits.insert(decimal, u'.');
+    }
+    bool ok = false;
+    auto value = digits.toDouble(&ok);
+    return ok ? value : 0;
+}
+
+QString superStickerText(const QString &stickerName)
+{
+    const auto name = stickerName.trimmed();
+    return name.isEmpty() ? QStringLiteral("Super Sticker")
+                          : QStringLiteral("Super Sticker: %1").arg(name);
+}
+
 YouTubeMessageKind classifyYouTubeMessageType(QStringView sourceType) noexcept
 {
     if (sourceType == u"textMessageEvent")
     {
         return YouTubeMessageKind::Text;
     }
-    if (sourceType == u"superChatEvent")
+    // Super Stickers are paid like Super Chats, with a sticker instead of text
+    if (sourceType == u"superChatEvent" || sourceType == u"superStickerEvent")
     {
         return YouTubeMessageKind::SuperChat;
     }
@@ -359,6 +405,10 @@ YouTubeMessageKind classifyYouTubeMessageType(QStringView sourceType) noexcept
     if (sourceType == u"membershipGiftingEvent")
     {
         return YouTubeMessageKind::MembershipGift;
+    }
+    if (sourceType == u"giftEvent")
+    {
+        return YouTubeMessageKind::Gift;
     }
     if (sourceType == u"tombstone" || sourceType == u"messageDeletedEvent" ||
         sourceType == u"messageRetractedEvent")
@@ -434,13 +484,30 @@ YouTubeMessage parseYouTubeMessage(const QJsonObject &object)
     switch (message.kind)
     {
         case YouTubeMessageKind::SuperChat: {
+            const bool sticker = sourceType == u"superStickerEvent";
             const auto details =
-                snippet.value(QStringLiteral("superChatDetails")).toObject();
+                snippet
+                    .value(sticker ? QStringLiteral("superStickerDetails")
+                                   : QStringLiteral("superChatDetails"))
+                    .toObject();
+            bool valid = false;
+            auto micros = details.value(QStringLiteral("amountMicros"))
+                              .toVariant()
+                              .toLongLong(&valid);
+            if (valid && micros >= 0)
+            {
+                message.amountMicros = micros;
+            }
             message.amountDisplayString =
-                details.value(QStringLiteral("amountDisplayString"))
-                    .toString();
+                details.value(QStringLiteral("amountDisplayString")).toString();
             message.text =
-                details.value(QStringLiteral("userComment")).toString();
+                sticker
+                    ? superStickerText(
+                          details.value(QStringLiteral("superStickerMetadata"))
+                              .toObject()
+                              .value(QStringLiteral("altText"))
+                              .toString())
+                    : details.value(QStringLiteral("userComment")).toString();
             if (message.amountDisplayString.isEmpty())
             {
                 message.kind = YouTubeMessageKind::Ignored;
@@ -459,20 +526,18 @@ YouTubeMessage parseYouTubeMessage(const QJsonObject &object)
             }
             else if (details.value(QStringLiteral("isUpgrade")).toBool())
             {
-                message.eventText = message.membershipLevelName.isEmpty()
-                                        ? QStringLiteral(
-                                              "%1 upgraded their membership")
-                                              .arg(eventAuthorName)
-                                        : QStringLiteral(
-                                              "%1 upgraded to %2")
-                                              .arg(eventAuthorName,
-                                                   message.membershipLevelName);
+                message.eventText =
+                    message.membershipLevelName.isEmpty()
+                        ? QStringLiteral("%1 upgraded their membership")
+                              .arg(eventAuthorName)
+                        : QStringLiteral("%1 upgraded to %2")
+                              .arg(eventAuthorName,
+                                   message.membershipLevelName);
             }
             else
             {
                 message.eventText = message.membershipLevelName.isEmpty()
-                                        ? QStringLiteral(
-                                              "%1 became a member")
+                                        ? QStringLiteral("%1 became a member")
                                               .arg(eventAuthorName)
                                         : QStringLiteral("%1 joined as %2")
                                               .arg(eventAuthorName,
@@ -507,6 +572,26 @@ YouTubeMessage parseYouTubeMessage(const QJsonObject &object)
             message.author.isMember = true;
             break;
         }
+        case YouTubeMessageKind::Gift: {
+            const auto details =
+                snippet.value(QStringLiteral("giftDetails")).toObject();
+            message.eventText = message.text.trimmed();
+            if (message.eventText.isEmpty())
+            {
+                const auto giftName =
+                    details.value(QStringLiteral("giftName")).toString();
+                if (!giftName.isEmpty())
+                {
+                    message.eventText = QStringLiteral("sent ") + giftName;
+                }
+            }
+            auto image = details.value(QStringLiteral("giftUrl")).toString();
+            if (isTrustedYouTubeImageUrl(image))
+            {
+                message.giftImageUrl = image;
+            }
+            break;
+        }
         case YouTubeMessageKind::MembershipGift: {
             const auto displayText = message.text.trimmed();
             const auto details =
@@ -532,9 +617,8 @@ YouTubeMessage parseYouTubeMessage(const QJsonObject &object)
             }
             else
             {
-                message.eventText =
-                    QStringLiteral("%1 gifted memberships")
-                        .arg(eventAuthorName);
+                message.eventText = QStringLiteral("%1 gifted memberships")
+                                        .arg(eventAuthorName);
             }
             message.text.clear();
             break;
@@ -860,4 +944,4 @@ void YouTubeReplayBuffer::pruneAuthors()
     });
 }
 
-}
+}  // namespace chatterino

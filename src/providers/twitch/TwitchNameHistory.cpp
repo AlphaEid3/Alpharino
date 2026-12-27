@@ -3,21 +3,32 @@
 #include "Application.hpp"
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
-#include "singletons/Paths.hpp"
 #include "providers/twitch/TwitchNameHistoryCache.hpp"
+#include "singletons/Paths.hpp"
+#include "util/PostToThread.hpp"
 
+#include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
-#include <QFile>
 #include <QSaveFile>
+#include <QSet>
+#include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 
 #include <algorithm>
+#include <atomic>
+#include <list>
 #include <memory>
+#include <mutex>
 #include <utility>
+
+using namespace Qt::Literals::StringLiterals;
 
 namespace chatterino {
 namespace detail {
@@ -127,7 +138,7 @@ qsizetype TwitchNameHistoryMemoryCache::size() const
     return static_cast<qsizetype>(this->order_.size());
 }
 
-}
+}  // namespace detail
 
 namespace {
 
@@ -313,8 +324,8 @@ TwitchNameHistory historyFromJson(const QJsonObject &object)
 {
     TwitchNameHistory history;
     history.userId = object.value("userId").toString().trimmed();
-    history.currentLogin =
-        normalizeTwitchNameHistoryLogin(object.value("currentLogin").toString());
+    history.currentLogin = normalizeTwitchNameHistoryLogin(
+        object.value("currentLogin").toString());
     history.fetchedAt =
         parseNameHistoryTimestamp(object.value("fetchedAt").toString());
 
@@ -554,11 +565,650 @@ void fetchTwitchNameHistoryByUserId(
             cacheNameHistory(history);
             successCallback(std::move(history));
         })
-        .onError([failureCallback = std::move(failureCallback)](
-                     const NetworkResult &result) {
+        .onError([failureCallback =
+                      std::move(failureCallback)](const NetworkResult &result) {
             failureCallback(result.formatError());
         })
         .execute();
+}
+
+namespace {
+
+constexpr int kLocalNameLimit = 20;
+constexpr int kMaxLocalNames = 2500;
+constexpr qint64 kInlineLoadBytes = 1024 * 1024;
+constexpr int kSaveDelayMs = 20000;
+constexpr QStringView kLocalNameFile = u"twitch-seen-names.json";
+
+struct LocalPreviousName {
+    QString login;
+    QString display;
+    QDateTime from;
+    QDateTime until;
+};
+
+struct LocalNameRecord {
+    QString login;
+    QString display;
+    QDateTime since;
+    std::vector<LocalPreviousName> previous;
+    std::list<QString>::iterator place;
+};
+
+struct SavedUser {
+    QString id;
+    QString login;
+    QString display;
+    QDateTime since;
+    std::vector<LocalPreviousName> previous;
+};
+
+struct LocalNameState {
+    QHash<QString, LocalNameRecord> records;
+    std::list<QString> order;
+    bool loaded = false;
+    bool loading = false;
+    bool dirty = false;
+    bool saveScheduled = false;
+    bool shuttingDown = false;
+};
+
+std::mutex &localNameMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::mutex &localNameWriteMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::atomic<int> &localNameEpoch()
+{
+    static std::atomic<int> epoch{0};
+    return epoch;
+}
+
+LocalNameState &localNameState()
+{
+    static LocalNameState state;
+    return state;
+}
+
+QHash<QString, LocalNameRecord> &localNames()
+{
+    return localNameState().records;
+}
+
+QString localNamePath()
+{
+    auto *app = tryGetApp();
+    if (app == nullptr)
+    {
+        return {};
+    }
+    return app->getPaths().settingsDirectory + QLatin1Char('/') +
+           kLocalNameFile.toString();
+}
+
+QString formatLocalDate(const QDateTime &time)
+{
+    if (!time.isValid())
+    {
+        return QStringLiteral("Unknown");
+    }
+    return time.toLocalTime().date().toString(QStringLiteral("MMM d, yyyy"));
+}
+
+QString trimmedCopy(const QString &value)
+{
+    const auto view = QStringView(value).trimmed();
+    if (view.data() == value.constData() && view.size() == value.size())
+    {
+        return value;
+    }
+    return view.toString();
+}
+
+QString normalizedLogin(const QString &login)
+{
+    auto value = trimmedCopy(login);
+    for (const auto ch : value)
+    {
+        if (ch.isUpper())
+        {
+            return value.toLower();
+        }
+    }
+    return value;
+}
+
+void writeLocalNameFile(const QString &path, const QByteArray &data)
+{
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        return;
+    }
+    if (file.write(data) != data.size() || !file.commit())
+    {
+        file.cancelWriting();
+    }
+}
+
+QByteArray localNamesToJson(const std::vector<SavedUser> &users)
+{
+    QJsonArray array;
+    for (const auto &user : users)
+    {
+        QJsonArray previous;
+        for (const auto &entry : user.previous)
+        {
+            QJsonObject object;
+            object.insert(QStringLiteral("login"), entry.login);
+            object.insert(QStringLiteral("display"), entry.display);
+            object.insert(QStringLiteral("from"),
+                          entry.from.toUTC().toString(Qt::ISODateWithMs));
+            object.insert(QStringLiteral("until"),
+                          entry.until.toUTC().toString(Qt::ISODateWithMs));
+            previous.push_back(object);
+        }
+
+        QJsonObject item;
+        item.insert(QStringLiteral("id"), user.id);
+        item.insert(QStringLiteral("login"), user.login);
+        item.insert(QStringLiteral("display"), user.display);
+        item.insert(QStringLiteral("since"),
+                    user.since.toUTC().toString(Qt::ISODateWithMs));
+        item.insert(QStringLiteral("previous"), previous);
+        array.push_back(item);
+    }
+
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("users"), array);
+    return QJsonDocument(root).toJson(QJsonDocument::Compact);
+}
+
+std::vector<SavedUser> snapshotLocalNamesLocked()
+{
+    auto &names = localNameState();
+    std::vector<SavedUser> users;
+    users.reserve(names.records.size());
+    for (const auto &id : names.order)
+    {
+        const auto it = names.records.constFind(id);
+        if (it == names.records.cend())
+        {
+            continue;
+        }
+        SavedUser user;
+        user.id = id;
+        user.login = it->login;
+        user.display = it->display;
+        user.since = it->since;
+        user.previous = it->previous;
+        users.push_back(std::move(user));
+    }
+    return users;
+}
+
+std::vector<SavedUser> parseLocalNameBytes(const QByteArray &bytes)
+{
+    std::vector<SavedUser> users;
+    const auto document = QJsonDocument::fromJson(bytes);
+    if (!document.isObject())
+    {
+        return users;
+    }
+
+    const auto array = document.object().value(u"users"_s).toArray();
+    users.reserve(
+        static_cast<size_t>(std::min<int>(array.size(), kMaxLocalNames * 2)));
+    int plainKept = 0;
+    for (const auto &value : array)
+    {
+        const auto object = value.toObject();
+        SavedUser user;
+        user.id = object.value(u"id"_s).toString().trimmed();
+        if (user.id.isEmpty())
+        {
+            continue;
+        }
+        user.login = normalizeTwitchNameHistoryLogin(
+            object.value(u"login"_s).toString());
+        user.display = object.value(u"display"_s).toString().trimmed();
+        user.since =
+            parseNameHistoryTimestamp(object.value(u"since"_s).toString());
+        for (const auto &previousValue : object.value(u"previous"_s).toArray())
+        {
+            const auto previousObject = previousValue.toObject();
+            LocalPreviousName previous;
+            previous.login = normalizeTwitchNameHistoryLogin(
+                previousObject.value(u"login"_s).toString());
+            previous.display =
+                previousObject.value(u"display"_s).toString().trimmed();
+            previous.from = parseNameHistoryTimestamp(
+                previousObject.value(u"from"_s).toString());
+            previous.until = parseNameHistoryTimestamp(
+                previousObject.value(u"until"_s).toString());
+            if (previous.login.isEmpty() && previous.display.isEmpty())
+            {
+                continue;
+            }
+            user.previous.push_back(std::move(previous));
+        }
+        if (user.previous.empty())
+        {
+            if (plainKept >= kMaxLocalNames)
+            {
+                continue;
+            }
+            ++plainKept;
+        }
+        users.push_back(std::move(user));
+    }
+    return users;
+}
+
+void flushLocalNames();
+
+void markLocalNamesDirtyLocked()
+{
+    auto &names = localNameState();
+    names.dirty = true;
+    if (names.shuttingDown || !names.loaded || names.loading ||
+        names.saveScheduled)
+    {
+        return;
+    }
+
+    names.saveScheduled = true;
+    auto arm = [] {
+        auto *app = QCoreApplication::instance();
+        if (app == nullptr)
+        {
+            return;
+        }
+        QTimer::singleShot(kSaveDelayMs, app, [] {
+            flushLocalNames();
+        });
+    };
+    if (isGuiThread())
+    {
+        arm();
+    }
+    else
+    {
+        postToThread(arm);
+    }
+}
+
+void insertLocalNameLocked(const QString &id, LocalNameRecord record,
+                           bool older = false)
+{
+    auto &names = localNameState();
+    if (older)
+    {
+        names.order.push_front(id);
+        record.place = names.order.begin();
+    }
+    else
+    {
+        names.order.push_back(id);
+        record.place = std::prev(names.order.end());
+    }
+    names.records.insert(id, std::move(record));
+}
+
+int trimLocalNamesLocked()
+{
+    auto &names = localNameState();
+    if (names.records.size() <= kMaxLocalNames)
+    {
+        return 0;
+    }
+
+    QSet<QString> drop;
+    int extra = names.records.size() - kMaxLocalNames;
+    for (const auto &id : names.order)
+    {
+        if (extra <= 0)
+        {
+            break;
+        }
+        const auto it = names.records.constFind(id);
+        if (it == names.records.cend() || it->previous.empty())
+        {
+            drop.insert(id);
+            --extra;
+        }
+    }
+    for (const auto &id : names.order)
+    {
+        if (extra <= 0)
+        {
+            break;
+        }
+        if (!drop.contains(id))
+        {
+            drop.insert(id);
+            --extra;
+        }
+    }
+
+    int removed = 0;
+    for (auto it = names.order.begin(); it != names.order.end();)
+    {
+        if (!drop.contains(*it))
+        {
+            ++it;
+            continue;
+        }
+        names.records.remove(*it);
+        it = names.order.erase(it);
+        ++removed;
+    }
+    return removed;
+}
+
+void installLocalNamesLocked(std::vector<SavedUser> users)
+{
+    auto &names = localNameState();
+    std::stable_partition(users.begin(), users.end(),
+                          [](const SavedUser &user) {
+                              return !user.previous.empty();
+                          });
+
+    bool dropped = false;
+    for (auto &user : users)
+    {
+        if (user.id.isEmpty() || names.records.contains(user.id))
+        {
+            continue;
+        }
+        if (names.records.size() >= kMaxLocalNames)
+        {
+            dropped = true;
+            continue;
+        }
+        LocalNameRecord record;
+        record.login = std::move(user.login);
+        record.display = std::move(user.display);
+        record.since = user.since;
+        record.previous = std::move(user.previous);
+        insertLocalNameLocked(user.id, std::move(record), true);
+    }
+    if (trimLocalNamesLocked() > 0)
+    {
+        dropped = true;
+    }
+    names.loading = false;
+    names.loaded = true;
+    if (dropped || names.dirty)
+    {
+        markLocalNamesDirtyLocked();
+    }
+}
+
+void scheduleLargeLocalNameLoad(const QString &path)
+{
+    QThreadPool::globalInstance()->start([path] {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+        {
+            std::lock_guard lock(localNameMutex());
+            auto &names = localNameState();
+            names.loading = false;
+            names.loaded = true;
+            return;
+        }
+        auto users = parseLocalNameBytes(file.readAll());
+        std::lock_guard lock(localNameMutex());
+        auto &names = localNameState();
+        if (names.shuttingDown)
+        {
+            names.loading = false;
+            names.loaded = true;
+            return;
+        }
+        installLocalNamesLocked(std::move(users));
+    });
+}
+
+void ensureLocalNamesLoadedLocked()
+{
+    auto &names = localNameState();
+    if (names.loaded || names.loading)
+    {
+        return;
+    }
+
+    const auto path = localNamePath();
+    if (path.isEmpty())
+    {
+        names.loaded = true;
+        return;
+    }
+
+    QFileInfo info(path);
+    if (!info.exists() || info.size() <= 0)
+    {
+        names.loaded = true;
+        return;
+    }
+    if (info.size() > kInlineLoadBytes)
+    {
+        names.loading = true;
+        scheduleLargeLocalNameLoad(path);
+        return;
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        names.loaded = true;
+        return;
+    }
+    installLocalNamesLocked(parseLocalNameBytes(file.readAll()));
+}
+
+void flushLocalNames()
+{
+    std::vector<SavedUser> users;
+    QString path;
+    int epoch = 0;
+    {
+        std::lock_guard lock(localNameMutex());
+        auto &names = localNameState();
+        names.saveScheduled = false;
+        if (names.shuttingDown || !names.loaded || names.loading ||
+            !names.dirty)
+        {
+            return;
+        }
+        names.dirty = false;
+        path = localNamePath();
+        if (path.isEmpty())
+        {
+            return;
+        }
+        users = snapshotLocalNamesLocked();
+        epoch = ++localNameEpoch();
+    }
+
+    auto shared = std::make_shared<std::vector<SavedUser>>(std::move(users));
+    QThreadPool::globalInstance()->start([path, shared, epoch] {
+        const auto bytes = localNamesToJson(*shared);
+        std::lock_guard writeLock(localNameWriteMutex());
+        if (localNameEpoch().load() != epoch)
+        {
+            return;
+        }
+        writeLocalNameFile(path, bytes);
+    });
+}
+
+void saveLocalNamesOnQuit()
+{
+    std::vector<SavedUser> users;
+    QString path;
+    {
+        std::lock_guard lock(localNameMutex());
+        auto &names = localNameState();
+        names.shuttingDown = true;
+        names.saveScheduled = false;
+        if (!names.loaded || names.loading || !names.dirty)
+        {
+            return;
+        }
+        names.dirty = false;
+        path = localNamePath();
+        users = snapshotLocalNamesLocked();
+        ++localNameEpoch();
+    }
+    if (path.isEmpty())
+    {
+        return;
+    }
+    const auto bytes = localNamesToJson(users);
+    std::lock_guard writeLock(localNameWriteMutex());
+    writeLocalNameFile(path, bytes);
+}
+
+void ensureLocalNameQuitHook()
+{
+    static std::atomic<bool> armed{false};
+    if (armed.exchange(true))
+    {
+        return;
+    }
+    if (auto *application = QCoreApplication::instance())
+    {
+        QObject::connect(application, &QCoreApplication::aboutToQuit,
+                         application, [] {
+                             saveLocalNamesOnQuit();
+                         });
+    }
+}
+
+void touchLocalNameLocked(LocalNameRecord &record)
+{
+    auto &order = localNameState().order;
+    if (record.place == std::prev(order.end()))
+    {
+        return;
+    }
+    order.splice(order.end(), order, record.place);
+}
+
+QString sightingLabel(const QString &login, const QString &display)
+{
+    if (display.isEmpty() || display.compare(login, Qt::CaseInsensitive) == 0)
+    {
+        return login;
+    }
+    return display + QStringLiteral(" (") + login + u')';
+}
+
+}  // namespace
+
+void noteTwitchIdentity(const QString &userId, const QString &login,
+                        const QString &displayName)
+{
+    ensureLocalNameQuitHook();
+
+    const auto id = trimmedCopy(userId);
+    const auto normalized = normalizedLogin(login);
+    if (id.isEmpty() || normalized.isEmpty())
+    {
+        return;
+    }
+    const auto display = trimmedCopy(displayName);
+
+    std::lock_guard lock(localNameMutex());
+    ensureLocalNamesLoadedLocked();
+    auto it = localNames().find(id);
+    if (it == localNames().end())
+    {
+        LocalNameRecord record;
+        record.login = normalized;
+        record.display = display;
+        record.since = QDateTime::currentDateTimeUtc();
+        insertLocalNameLocked(id, std::move(record));
+        trimLocalNamesLocked();
+        markLocalNamesDirtyLocked();
+        return;
+    }
+
+    touchLocalNameLocked(*it);
+    const bool loginChanged =
+        it->login.compare(normalized, Qt::CaseInsensitive) != 0;
+    const bool displayChanged =
+        !display.isEmpty() && !it->display.isEmpty() && it->display != display;
+    if (!loginChanged && !displayChanged)
+    {
+        if (it->display.isEmpty() && !display.isEmpty())
+        {
+            it->display = display;
+            markLocalNamesDirtyLocked();
+        }
+        return;
+    }
+
+    const auto now = QDateTime::currentDateTimeUtc();
+    LocalPreviousName previous;
+    previous.login = it->login;
+    previous.display = it->display;
+    previous.from = it->since;
+    previous.until = now;
+    it->previous.push_back(std::move(previous));
+    if (static_cast<int>(it->previous.size()) > kLocalNameLimit)
+    {
+        it->previous.erase(it->previous.begin());
+    }
+    it->login = normalized;
+    if (!display.isEmpty())
+    {
+        it->display = display;
+    }
+    it->since = now;
+    markLocalNamesDirtyLocked();
+}
+
+std::vector<LocalTwitchNameSighting> localTwitchNameSightings(
+    const QString &userId)
+{
+    const auto id = userId.trimmed();
+    if (id.isEmpty())
+    {
+        return {};
+    }
+
+    std::lock_guard lock(localNameMutex());
+    ensureLocalNamesLoadedLocked();
+    const auto it = localNames().constFind(id);
+    if (it == localNames().cend())
+    {
+        return {};
+    }
+
+    std::vector<LocalTwitchNameSighting> sightings;
+    sightings.reserve(it->previous.size());
+    for (auto index = static_cast<int>(it->previous.size()) - 1; index >= 0;
+         --index)
+    {
+        const auto &previous = it->previous[static_cast<size_t>(index)];
+        LocalTwitchNameSighting sighting;
+        sighting.login = previous.login;
+        sighting.name = sightingLabel(previous.login, previous.display);
+        sighting.fromText = formatLocalDate(previous.from);
+        sighting.untilText = formatLocalDate(previous.until);
+        sightings.push_back(std::move(sighting));
+    }
+    return sightings;
 }
 
 }  // namespace chatterino

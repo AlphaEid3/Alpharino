@@ -15,6 +15,7 @@
 #include "messages/MessageElement.hpp"
 #include "providers/kick/KickChannel.hpp"
 #include "providers/kick/KickChatServer.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "singletons/Paths.hpp"
@@ -26,6 +27,7 @@
 #include "util/SignalListener.hpp"
 #include "widgets/AccountSwitchPopup.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
+#include "widgets/dialogs/UnbanRequestHelperDialog.hpp"
 #include "widgets/FramelessEmbedWindow.hpp"
 #include "widgets/helper/NotebookTab.hpp"
 #include "widgets/Notebook.hpp"
@@ -269,6 +271,8 @@ WindowManager::WindowManager(const Args &appArgs_, const Paths &paths,
         settings.showBlockedTermAutomodMessages);
     this->forceLayoutChannelViewsListener.add(settings.hideModerated);
     this->forceLayoutChannelViewsListener.add(
+        settings.hideConnectionMessagesAfter);
+    this->forceLayoutChannelViewsListener.add(
         settings.extendedClientNonceParsing);
     this->forceLayoutChannelViewsListener.add(
         settings.streamerModeHideModActions);
@@ -391,8 +395,7 @@ void WindowManager::updateWordTypeMask()
     flags.set(settings->showBadgesHomiesCustom.getValue()
                   ? MEF::BadgeHomiesCustom
                   : MEF::None);
-    flags.set(settings->showBadgesMoltorino ? MEF::BadgeMoltorino
-                                            : MEF::None);
+    flags.set(settings->showBadgesMoltorino ? MEF::BadgeMoltorino : MEF::None);
 
     // username
     flags.set(MEF::Username);
@@ -519,7 +522,6 @@ bool WindowManager::shouldSuppressTabGroupAlerts(const Channel *channel) const
             const auto *tab = page->getTab();
             if (tab == nullptr || !tab->isGroupMuted())
             {
-
                 return false;
             }
         }
@@ -753,8 +755,8 @@ void WindowManager::openChannelOrMessageFromTray(const QString &channelName,
         return;
     }
 
-    split->setChannel(getApp()->getTwitch()->getOrAddChannel(
-        normalizedChannel));
+    split->setChannel(
+        getApp()->getTwitch()->getOrAddChannel(normalizedChannel));
     mainWindow.getNotebook().select(page);
     page->setSelected(split);
     split->setFocus();
@@ -822,14 +824,14 @@ bool WindowManager::hideMainWindowToTray()
         return false;
     }
 
-#ifndef QT_NO_SESSIONMANAGER
+#    ifndef QT_NO_SESSIONMANAGER
     if (qApp != nullptr && qApp->isSavingSession())
     {
         qCDebug(chatterinoWindowmanager)
             << "Skipping tray hide during session shutdown";
         return false;
     }
-#endif
+#    endif
 
     if (this->trayController_ == nullptr ||
         !this->trayController_->canHideToTray())
@@ -933,7 +935,6 @@ void WindowManager::initialize()
     }
     else if (this->mainWindow_->getNotebook().getPageCount() == 0)
     {
-
         qCWarning(chatterinoWindowmanager)
             << "Loaded a main window without tabs; creating an empty tab";
         this->mainWindow_->getNotebook().addPage(true);
@@ -1169,6 +1170,63 @@ std::set<QString> WindowManager::getVisibleChannelNames() const
     return visible;
 }
 
+bool WindowManager::isChannelOpenButHidden(const QString &channelName) const
+{
+    if (channelName.isEmpty())
+    {
+        return false;
+    }
+
+    const auto matches = [&](const ChannelPtr &channel) {
+        if (!channel)
+        {
+            return false;
+        }
+        if (channel->getName().compare(channelName, Qt::CaseInsensitive) == 0)
+        {
+            return true;
+        }
+        if (const auto *multi =
+                dynamic_cast<const MultiChannel *>(channel.get()))
+        {
+            for (const auto &child : multi->channels())
+            {
+                if (child.channel && child.channel->getName().compare(
+                                         channelName, Qt::CaseInsensitive) == 0)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    bool open = false;
+    bool visible = false;
+    for (auto *window : this->windows_)
+    {
+        if (auto *page = window->getNotebook().getSelectedPage())
+        {
+            for (auto *split : page->getSplits())
+            {
+                if (matches(split->getChannel()))
+                {
+                    visible = true;
+                }
+            }
+        }
+
+        window->getNotebook().forEachSplit([&](Split *split) {
+            if (matches(split->getChannel()))
+            {
+                open = true;
+            }
+        });
+    }
+
+    return open && !visible;
+}
+
 void WindowManager::encodeTab(SplitContainer *tab, bool isSelected,
                               QJsonObject &obj)
 {
@@ -1222,6 +1280,10 @@ void WindowManager::encodeNodeRecursively(SplitNode *node, QJsonObject &obj)
         case SplitNode::Type::Split: {
             obj.insert("type", "split");
             obj.insert("moderationMode", node->getSplit()->getModerationMode());
+            if (!node->getSplit()->sendAccountLogin().isEmpty())
+            {
+                obj.insert("sendAccount", node->getSplit()->sendAccountLogin());
+            }
 
             QJsonObject split;
             WindowManager::encodeChannel(node->getSplit()->getIndirectChannel(),
@@ -1334,6 +1396,15 @@ void WindowManager::encodeChannel(IndirectChannel channel, QJsonObject &obj)
         case Channel::Type::TwitchMentions:
         case Channel::Type::TwitchLive:
         case Channel::Type::TwitchAutomod:
+            break;
+        case Channel::Type::TwitchActivity: {
+            if (auto feed = std::dynamic_pointer_cast<activityfeed::Feed>(
+                    channel.get()))
+            {
+                obj.insert("activity", feed->config().toJson());
+            }
+            break;
+        }
 
         case Channel::Type::None:
         case Channel::Type::Direct:
@@ -1522,6 +1593,16 @@ void WindowManager::applyWindowLayout(const WindowLayout &layout)
         }
         window.getNotebook().finishRestoringTabGroups();
         window.show();
+
+        // Test-only. Opens the fake unban list without typing a chat command.
+        if (type == WindowType::Main && unbanRequestPreviewEnabled() &&
+            qEnvironmentVariableIsSet("ALPHARINO_MOCK_UNBAN_OPEN"))
+        {
+            auto *main = &window;
+            QTimer::singleShot(0, main, [main] {
+                showUnbanRequestHelper({}, {}, main);
+            });
+        }
 
         // Set window state
         switch (windowData.state_)

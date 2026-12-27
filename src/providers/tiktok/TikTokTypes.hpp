@@ -62,6 +62,8 @@ struct TikTokEvent {
         Chat,
         Gift,
         Subscription,
+        Follow,
+        Share,
         Viewers,
         Control,
         Delete,
@@ -90,4 +92,4 @@ struct TikTokRoom {
     bool paused = false;
 };
 
-}
+}  // namespace chatterino

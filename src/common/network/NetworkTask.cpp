@@ -27,7 +27,6 @@ namespace {
 
 void forceCustomOperation(QNetworkReply *reply)
 {
-
     auto *d = static_cast<QNetworkReplyPrivate *>(QObjectPrivate::get(reply));
     if (!d)
     {
@@ -36,7 +35,7 @@ void forceCustomOperation(QNetworkReply *reply)
     d->operation = QNetworkAccessManager::CustomOperation;
 }
 
-}
+}  // namespace
 
 namespace chatterino::network::detail {
 
@@ -291,6 +290,21 @@ void NetworkTask::timeout()
             << this->data_->request.url().toString();
     }
 
+    // If we have a stuck connection, QNetworkAccessManager does not have
+    // any means to detect it as stuck and may try to keep using it to issue
+    // HTTP requests. This will cause all issued requests to fail with
+    // a timeout and no indication that they were probably never delivered
+    // to the remote server.
+    //
+    // Calling clearConnectionCache() removes all connections from cache,
+    // forcing QNetworkAccessManager internals to open up a new healthy
+    // connection.
+    //
+    // Since we have no good way of detecting if the request timed out because
+    // of a stuck connection, clearing the connection cache on every timeout
+    // seems like the only way how to reliably recover from such a situation.
+    NetworkManager::accessManager->clearConnectionCache();
+
     this->data_->emitError({NetworkResult::NetworkError::TimeoutError, {}, {}});
     this->data_->emitFinally();
 }
@@ -344,7 +358,6 @@ void NetworkTask::finished()
 
     if (reply->error() == QNetworkReply::OperationCanceledError)
     {
-
         if (diagnostics::mayLogUrl(this->data_->request.url()))
         {
             qCDebug(chatterinoHTTP).noquote()
@@ -378,4 +391,4 @@ void NetworkTask::finished()
     this->data_->emitFinally();
 }
 
-}
+}  // namespace chatterino::network::detail

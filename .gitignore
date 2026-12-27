@@ -148,3 +148,6 @@ aqtinstall.log
 /build_*/
 /cmake-build-*/
 /out/
+
+# Local AutoMod Baseline service URL and key. Never commit.
+baseline-service.json

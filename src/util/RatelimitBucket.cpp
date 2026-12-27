@@ -28,6 +28,17 @@ void RatelimitBucket::send(QString channel)
     }
 }
 
+void RatelimitBucket::prioritize(const QString &channel)
+{
+    const auto index = this->queue_.indexOf(channel);
+    if (index <= 0)
+    {
+        return;
+    }
+
+    this->queue_.move(index, 0);
+}
+
 void RatelimitBucket::clearPending()
 {
     this->queue_.clear();
@@ -56,4 +67,4 @@ void RatelimitBucket::handleOne()
     });
 }
 
-}
+}  // namespace chatterino

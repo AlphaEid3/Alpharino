@@ -31,6 +31,7 @@
 #include "providers/twitch/TwitchBadges.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "Test.hpp"
+#include "TwitchChannelTestAccess.hpp"
 #include "util/IrcHelpers.hpp"
 #include "util/VectorMessageSink.hpp"
 
@@ -663,7 +664,7 @@ TEST(IrcMessageHandler, DuplicateChannelPointRewardIrcMessageIgnored)
 {
     MockApplication app;
     auto channel = std::make_shared<TwitchChannel>("pajlada");
-    channel->setRoomId("11148817");
+    TwitchChannelTestAccess::setRoomId(*channel, "11148817");
 
     const auto rewardRedemption = QJsonObject{{
         {u"channel_id"_s, u"11148817"_s},
