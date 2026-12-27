@@ -8303,22 +8303,7 @@ void ChannelView::hideEvent(QHideEvent * /*event*/)
     this->releaseTooltip();
     this->clearMessageCaches();
     this->releaseHiddenMessageLayouts();
-    this->hiddenSince_ = std::chrono::steady_clock::now();
     this->layoutQueued_ = true;
-}
-
-bool ChannelView::trimHiddenHistory(size_t keep, std::chrono::seconds hiddenFor)
-{
-    // Views that are still laid out are on screen, paused or have a selection.
-    if (this->channel_ == nullptr || this->messageLayoutsMaterialized_ ||
-        this->isVisible() || !this->virtualizedAtBottom_ ||
-        std::chrono::steady_clock::now() - this->hiddenSince_ < hiddenFor)
-    {
-        return false;
-    }
-
-    this->channel_->trimToLatest(keep);
-    return true;
 }
 
 void ChannelView::showYouTubeUserPopup(const MessagePtr &message,

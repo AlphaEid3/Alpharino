@@ -122,11 +122,6 @@ public:
 
     ~ChannelView() override;
 
-    /// Drops all but the newest @a keep messages if this view has been hidden
-    /// for at least @a hiddenFor and wasn't left scrolled up.
-    /// Returns false if the view is still in use and kept everything.
-    bool trimHiddenHistory(size_t keep, std::chrono::seconds hiddenFor);
-
     void queueUpdate();
     void queueUpdate(const QRect &area);
     Scrollbar &getScrollBar();
@@ -609,8 +604,6 @@ private:
     LimitedQueue<MessageLayoutPtr> messages_;
 
     bool messageLayoutsMaterialized_ = true;
-    std::chrono::steady_clock::time_point hiddenSince_ =
-        std::chrono::steady_clock::now();
 
     bool newestFirstAutoModOrder_ = false;
 

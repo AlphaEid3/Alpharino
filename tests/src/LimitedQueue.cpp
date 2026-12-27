@@ -273,23 +273,3 @@ TEST(LimitedQueue, FirstN)
     SNAPSHOT_EQUALS(empty.firstN(2), {}, "empty");
     SNAPSHOT_EQUALS(empty.firstN(6), {}, "empty");
 }
-
-TEST(LimitedQueue, TrimFront)
-{
-    LimitedQueue<int> queue(5);
-    for (int i = 1; i <= 7; ++i)
-    {
-        queue.pushBack(i);
-    }
-
-    SNAPSHOT_EQUALS(queue.trimFront(5), {}, "nothing to trim");
-    SNAPSHOT_EQUALS(queue.trimFront(2), {3, 4, 5}, "oldest are removed");
-    SNAPSHOT_EQUALS(queue.getSnapshot(), {6, 7}, "newest are kept");
-
-    // the full limit is still available afterwards
-    for (int i = 8; i <= 11; ++i)
-    {
-        queue.pushBack(i);
-    }
-    SNAPSHOT_EQUALS(queue.getSnapshot(), {7, 8, 9, 10, 11}, "grows back");
-}

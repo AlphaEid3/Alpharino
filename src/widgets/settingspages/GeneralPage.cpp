@@ -1786,21 +1786,6 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                             })
         ->addTo(layout);
 
-    SettingWidget::intInput("Messages kept in tabs you're not looking at",
-                            s.scrollbackHiddenLimit,
-                            {
-                                .min = MIN_SCROLLBACK_LIMIT,
-                                .max = MAX_SCROLLBACK_LIMIT,
-                                .singleStep = 100,
-                            })
-        ->setTooltip(
-            "A tab you haven't looked at for 5 minutes drops everything older "
-            "than its newest messages to save memory. The tab you're on, and "
-            "tabs you left scrolled up, keep the full scrollback. Set this as "
-            "high as the scrollback limit to never drop anything early.")
-        ->addKeywords({"memory", "ram", "history"})
-        ->addTo(layout);
-
     SettingWidget::intInput("Usercard scrollback limit (requires restart)",
                             s.scrollbackUsercardLimit,
                             {

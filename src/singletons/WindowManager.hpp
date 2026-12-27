@@ -185,10 +185,6 @@ private:
     QTimer twitchGifRepaintTimer_;
     QTimer *saveTimer;
 
-    /// Drops old messages from tabs that haven't been looked at for a while
-    void trimHiddenHistory();
-    QTimer trimHistoryTimer_;
-
     pajlada::Signals::SignalHolder signalHolder;
 
     SignalListener updateWordTypeMaskListener;

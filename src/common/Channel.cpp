@@ -451,14 +451,6 @@ void Channel::mergeFrom(const std::span<std::span<const MessagePtr>> sources)
     });
 }
 
-void Channel::trimToLatest(size_t keep)
-{
-    for (const auto &message : this->messages_.trimFront(keep))
-    {
-        this->messageRemovedFromStart(message);
-    }
-}
-
 void Channel::clearMessages()
 {
     RecursionGuard g{&this->recursionCount_};

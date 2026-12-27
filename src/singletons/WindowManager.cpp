@@ -311,11 +311,6 @@ WindowManager::WindowManager(const Args &appArgs_, const Paths &paths,
     QObject::connect(this->saveTimer, &QTimer::timeout, this,
                      &WindowManager::save);
 
-    this->trimHistoryTimer_.setInterval(std::chrono::minutes(1));
-    QObject::connect(&this->trimHistoryTimer_, &QTimer::timeout, this,
-                     &WindowManager::trimHiddenHistory);
-    this->trimHistoryTimer_.start();
-
 #ifndef Q_OS_MACOS
     this->trayController_ = std::make_unique<TrayController>(*this);
 #endif
@@ -1140,58 +1135,6 @@ void WindowManager::toggleAllOverlayInertia()
                 overlay->setInert(anyNonInert);
             }
         });
-    }
-}
-
-void WindowManager::trimHiddenHistory()
-{
-    constexpr auto hiddenFor = std::chrono::minutes(5);
-    const auto keep = sanitizeScrollbackLimit(
-        getSettings()->scrollbackHiddenLimit.getValue());
-
-    // A channel can be open in several places. It only drops messages if none
-    // of them still needs the full history.
-    std::set<ChannelPtr> inUse;
-    std::set<ChannelPtr> trimmed;
-    for (auto *window : this->windows_)
-    {
-        auto &notebook = window->getNotebook();
-        for (int i = 0; i < notebook.getPageCount(); ++i)
-        {
-            auto *page = dynamic_cast<SplitContainer *>(notebook.getPageAt(i));
-            if (page == nullptr)
-            {
-                continue;
-            }
-            const bool current = page == notebook.getSelectedPage();
-            for (auto *split : page->getSplits())
-            {
-                const auto channel = split->getChannel();
-                const auto type = channel->getType();
-                if (type != Channel::Type::Twitch &&
-                    type != Channel::Type::Kick)
-                {
-                    continue;
-                }
-                if (!current &&
-                    split->getChannelView().trimHiddenHistory(keep, hiddenFor))
-                {
-                    trimmed.insert(channel);
-                }
-                else
-                {
-                    inUse.insert(channel);
-                }
-            }
-        }
-    }
-
-    for (const auto &channel : trimmed)
-    {
-        if (!inUse.contains(channel))
-        {
-            channel->trimToLatest(keep);
-        }
     }
 }
 

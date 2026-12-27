@@ -943,11 +943,6 @@ public:
         "/misc/scrollback/splitLimit",
         1000,
     };
-    /// How many messages tabs that haven't been looked at for a while keep
-    IntSetting scrollbackHiddenLimit = {
-        "/misc/alpharino/scrollbackHiddenLimit",
-        1000,
-    };
     IntSetting scrollbackUsercardLimit = {
         "/misc/scrollback/usercardLimit",
         1000,
